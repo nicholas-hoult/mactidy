@@ -743,8 +743,9 @@ add_cwd() {
   lsof -a -d cwd -p "$pids" -Fn 2>/dev/null | awk '/^p/{p=substr($0,2)} /^n/{printf "%s\t%s\n", p, substr($0,2)}' >> "$cap"
 }
 
-AWK_WHY=$(cat <<'AWK'
-# ---------- 解析 ----------
+# why、采样器、历史回看共用的 awk 函数和名单
+AWK_LIB=$(cat <<'AWK'
+# ---------- 字段解析 ----------
 # ps 的 time 是「分:秒.百分秒」（分钟可以超过 59），etime 是「[[天-]时:]分:秒」
 function tsec(t,   a, n) {
   n = split(t, a, ":")
@@ -760,18 +761,6 @@ function esec(e,   d, i, a, n) {
   if (n == 2) return d * 86400 + a[1] * 60 + a[2]
   return d * 86400 + a[1]
 }
-function parse_ps(which,   f, n, c, p) {
-  n = split($0, f, " ")
-  if (n < 8) return
-  p = f[1] + 0
-  if (which == "ps1") { T1[p] = tsec(f[5]); return }
-  c = $0
-  sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +/, "", c)
-  NP++; PIDS[NP] = p
-  T2[p] = tsec(f[5]); PP[p] = f[2] + 0; UIDOF[p] = f[3] + 0; STATE[p] = f[4]
-  RSS[p] = f[6] + 0; AGE[p] = esec(f[7]); COMM[p] = c
-}
-
 # ---------- 小工具 ----------
 function base(s,   n, a) { n = split(s, a, "/"); return a[n] }
 # 最外层 .app 的路径（Helper 嵌在主程序的 .app 里，取第一个 .app/ 就是主程序）
@@ -787,6 +776,32 @@ function dur(s,   h, m) {
 function mem(kb) { if (kb >= 1048576) return sprintf("%.1f GB", kb / 1048576); return sprintf("%d MB", kb / 1024) }
 function pc(c) { return sprintf("%d%%", c + 0.5) }
 function tilde(s) { if (HOME != "" && index(s, HOME) == 1) return "~" substr(s, length(HOME) + 1); return s }
+# 构建工具（编译归类）和按名字保护的进程
+function init_lists(   t, k) {
+  split("rustc cargo clippy-driver rustdoc clang clang++ cc c++ gcc g++ cc1 cc1plus cc1obj swift-frontend swiftc swift-build swift-driver ld ld64 ld-classic lld ld.lld rust-lld ar ranlib libtool dsymutil xcodebuild SWBBuildService XCBBuildService ibtool ibtoold actool momc go tsc esbuild make gmake cmake ninja gradle bazel pnpm npm yarn", t, " ")
+  for (k in t) BUILD[t[k]] = 1
+  split("claude codex opencode Terminal iTerm2 kernel_task launchd WindowServer loginwindow Finder Dock SystemUIServer", t, " ")
+  for (k in t) PROTN[t[k]] = 1
+}
+function is_ai_name(n) { return (n == "claude" || n == "codex" || n == "opencode") }
+# 和基线比较的系统服务（采样器固定记录它们，why 按各自的阈值判断）
+function is_service(n) { return (n ~ /^(coreaudiod|fileproviderd|WindowServer|mds|mds_stores|mdworker|mdworker_shared|corespotlightd|PerfPowerServices|runningboardd|sysmond|kernel_task)$/ || tolower(n) ~ /^xprotect/) }
+AWK
+)
+
+AWK_WHY=$(cat <<'AWK'
+function parse_ps(which,   f, n, c, p) {
+  n = split($0, f, " ")
+  if (n < 8) return
+  p = f[1] + 0
+  if (which == "ps1") { T1[p] = tsec(f[5]); return }
+  c = $0
+  sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +/, "", c)
+  NP++; PIDS[NP] = p
+  T2[p] = tsec(f[5]); PP[p] = f[2] + 0; UIDOF[p] = f[3] + 0; STATE[p] = f[4]
+  RSS[p] = f[6] + 0; AGE[p] = esec(f[7]); COMM[p] = c
+}
+
 function who(p) { return NAME[p] "（pid " p "）" }
 function mark_up(p, why,   q, s) {
   q = PP[p]; s = 0
@@ -860,15 +875,12 @@ END {
     exit
   }
 
-  split("rustc cargo clippy-driver rustdoc clang clang++ cc c++ gcc g++ cc1 cc1plus cc1obj swift-frontend swiftc swift-build swift-driver ld ld64 ld-classic lld ld.lld rust-lld ar ranlib libtool dsymutil xcodebuild SWBBuildService XCBBuildService ibtool ibtoold actool momc go tsc esbuild make gmake cmake ninja gradle bazel pnpm npm yarn", t, " ")
-  for (k in t) BUILD[t[k]] = 1
-  split("claude codex opencode Terminal iTerm2 kernel_task launchd WindowServer loginwindow Finder Dock SystemUIServer", t, " ")
-  for (k in t) PROTN[t[k]] = 1
+  init_lists()
 
   # ---------- 保护名单：AI 会话、托管它们的进程（终端、makit 等）、mactidy 自己的上级、前台应用 ----------
   for (i = 1; i <= NP; i++) {
     p = PIDS[i]; n = NAME[p]
-    if (n == "claude" || n == "codex" || n == "opencode" || (n ~ /^node/ && ARGS[p] ~ /(claude-code|@anthropic-ai\/|\/claude( |$)|\/codex( |$))/)) E[p] = 1
+    if (is_ai_name(n) || (n ~ /^node/ && ARGS[p] ~ /(claude-code|@anthropic-ai\/|\/claude( |$)|\/codex( |$))/)) E[p] = 1
   }
   for (i = 1; i <= NP; i++) { p = PIDS[i]; if (p in E) { PROT[p] = "AI 会话"; mark_up(p, "托管着 AI 会话") } }
   if (SELF > 0) { PROT[SELF] = "mactidy 自己"; mark_up(SELF, "mactidy 运行在它下面") }
@@ -1136,6 +1148,8 @@ END {
 }
 AWK
 )
+AWK_WHY="$AWK_LIB
+$AWK_WHY"
 
 analyze() {  # analyze 现场文件 brief(0/1) 动作文件
   local r=$R y=$Y g=$G b=$B d=$D n=$N
