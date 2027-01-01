@@ -1,0 +1,2 @@
+1	admin	236	replay	/usr/sbin/coreaudiod	-	系统服务 · coreaudiod
+2	term	410	replay	/System/Library/Frameworks/FileProvider.framework/Support/fileproviderd	-	系统服务 · fileproviderd

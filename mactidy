@@ -3,12 +3,14 @@
 # 用法：mactidy                    体检一次
 #       mactidy -w [秒]            持续刷新（默认 5 秒），Ctrl-C 退出
 #       mactidy -n 数量            应用排行显示条数（默认 10）
+#       mactidy why [--brief]      现在为什么卡：瓶颈、谁在占、属于哪一类、怎么处理（--brief 不带颜色、20 行内）
+#       mactidy fix [编号…] [--kill]  执行 why 给出的编号；动手前核对 pid、启动时间和程序路径，结束后复查
 #       mactidy startup            列出启动项（登录项 / 后台代理 / 系统守护进程）
 #       mactidy startup off|on 标签  关闭 / 恢复某个启动项（launchctl disable，可随时 on 恢复）
 #       mactidy apps [-d 天数]     列出应用的上次使用时间，标出超过 N 天（默认 90）没用的
 #       mactidy jobs               列出后台定时任务：触发规则 / 状态 / 崩溃循环 / 日志新旧
 #       mactidy uninstall 应用名   卸载应用：列出 .app 和 ~/Library 残留，确认后移到废纸篓
-# 体检含内置盘与外接盘/其他分区的空间；体检只读；startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
+# 体检和 why 只读；fix 只动你选的编号；startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
 
 # 统一用 C 区域：中文应用名和 \036 分隔符在 UTF-8 区域下会让 tr/sort 报 Illegal byte sequence
 export LC_ALL=C
@@ -23,8 +25,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -w) WATCH=1; case "$2" in ''|-*) ;; *) INTERVAL="$2"; shift ;; esac ;;
     -n) TOP_N="$2"; shift ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    startup|apps|uninstall|jobs) SUBCMD="$1"; shift; break ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    startup|apps|uninstall|jobs|why|fix) SUBCMD="$1"; shift; break ;;
   esac
   shift
 done
@@ -64,29 +66,32 @@ report() {
 
   # ---------- CPU ----------
   section "CPU"
-  local cpu_line user sys idle busy load1 load5 load15
-  # top 第二次采样才准确
-  cpu_line=$(top -l 2 -n 0 -s 1 | grep '^CPU usage' | tail -1)
-  user=$(echo "$cpu_line" | awk '{gsub("%","",$3); print int($3)}')
-  sys=$(echo "$cpu_line"  | awk '{gsub("%","",$5); print int($5)}')
-  idle=$(echo "$cpu_line" | awk '{gsub("%","",$7); print int($7)}')
-  busy=$(( 100 - idle ))
+  local table busy load1 load5 load15 eff queue
+  # 两次 ps 快照的累计 CPU 时间差（1 秒）：比 ps %CPU（衰减平均）准，比 top 快得多
+  mk_tmp || return 1
+  capture 1 cpu > "$TMPD/report.cap"
+  table=$(awk -v MODE=cpu "$AWK_WHY" "$TMPD/report.cap")
+  busy=$(printf '%s\n' "$table" | awk -F'\t' -v c="$ncpu" '$1=="TOTAL"{v=int($2/c+0.5); if (v>100) v=100; print v}')
   read -r load1 load5 load15 <<EOF
 $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}')
 EOF
-  printf '使用率 %3d%% [%s]  用户 %d%% 系统 %d%%\n' "$busy" "$(bar $busy)" "$user" "$sys"
-  printf '负载   %s / %s / %s  %s(1/5/15 分钟，%s 核，超过核数即排队)%s\n' "$load1" "$load5" "$load15" "$D" "$ncpu" "$N"
-  if awk -v l="$load5" -v c="$ncpu" 'BEGIN{exit !(l > c*1.5)}'; then
-    add 1 "5 分钟负载 $load5 远超 $ncpu 核：进程在排队等 CPU，卡顿主要来自 CPU 不够用"
-  elif awk -v l="$load5" -v c="$ncpu" 'BEGIN{exit !(l > c)}'; then
-    add 2 "5 分钟负载 $load5 略超核数 $ncpu，CPU 比较吃紧"
-  fi
 
   # ---------- 温度 / 降频 ----------
   local therm speed sched
   therm=$(pmset -g therm 2>/dev/null)
   speed=$(echo "$therm" | awk -F'= *' '/CPU_Speed_Limit/{print $2+0}' | tail -1)
   sched=$(echo "$therm" | awk -F'= *' '/CPU_Scheduler_Limit/{print $2+0}' | tail -1)
+
+  # 有效算力 = 线程数 × 频率上限 × 调度上限；负载和它比才知道排队多少倍
+  eff=$(awk -v c="$ncpu" -v s="${speed:-100}" -v h="${sched:-100}" 'BEGIN{printf "%.1f", c*s/100*h/100}')
+  queue=$(awk -v l="$load5" -v e="$eff" 'BEGIN{printf "%.1f", (e>0) ? l/e : 0}')
+  printf '使用率 %3d%% [%s]  %s(%s 个线程，按 1 秒内的 CPU 时间算)%s\n' "$busy" "$(bar $busy)" "$D" "$ncpu" "$N"
+  printf '负载   %s / %s / %s  %s(1/5/15 分钟；有效算力 %s 核，5 分钟负载是它的 %s 倍，超过 1 倍即排队)%s\n' "$load1" "$load5" "$load15" "$D" "$eff" "$queue" "$N"
+  if awk -v q="$queue" 'BEGIN{exit !(q >= 2)}'; then
+    add 1 "CPU 排队 ${queue} 倍（5 分钟负载 $load5，有效算力 $eff 核）：卡顿主要来自 CPU 不够用。看是谁、怎么处理：mactidy why"
+  elif awk -v q="$queue" 'BEGIN{exit !(q >= 1)}'; then
+    add 2 "CPU 排队 ${queue} 倍，比较吃紧。看是谁在占：mactidy why"
+  fi
   if [ -n "$speed" ]; then
     printf '降频   CPU 频率上限 %s%% ' "$speed"
     if [ "$speed" -lt 100 ]; then
@@ -189,9 +194,10 @@ EOF4
   section "应用占用排行（同一应用的 Helper/子进程已合并）"
   # comm 是可执行文件全路径；取最外层 .app 名作为应用名，其余取可执行文件名
   local apps
-  apps=$(LC_ALL=$PS_LOCALE ps -axo rss=,pcpu=,comm= | awk '
-    {
-      rss=$1; cpu=$2; $1=""; $2=""; sub(/^  */,""); path=$0
+  # 用上面 CPU 段的区间采样（每行：CPU% 内存KB pid 运行秒数 路径）
+  apps=$(printf '%s\n' "$table" | awk -F'\t' '
+    $1 != "TOTAL" && NF >= 5 {
+      cpu=$1; rss=$2; path=$5
       if (match(path, /[^\/]+\.app\//)) name=substr(path, RSTART, RLENGTH-5)
       else { n=split(path, a, "/"); name=a[n] }
       mem[name]+=rss; c[name]+=cpu; cnt[name]++
@@ -257,10 +263,13 @@ EOF
 
   # 单进程 CPU 失控（持续 90%+ 且非编译器）
   local runaway
-  runaway=$(LC_ALL=$PS_LOCALE ps -axo pid=,pcpu=,etime=,comm= | awk '$2>=90 {n=split($4,a,"/"); printf "PID %s %s（%s%%，已运行 %s）\n", $1, a[n], $2, $3}' | head -3)
+  runaway=$(printf '%s\n' "$table" | awk -F'\t' '$1 != "TOTAL" && $1 >= 90 {
+      n=split($5,a,"/"); s=$4
+      d=(s<3600) ? int(s/60) " 分钟" : ((s<172800) ? int(s/3600) " 小时" : int(s/86400) " 天")
+      printf "%s\tPID %s %s（%d%%，已运行 %s）\n", $1, $3, a[n], $1+0.5, d }' | sort -rn | cut -f2- | head -3)
   [ -n "$runaway" ] && add 2 "单个进程接近吃满一个核：
 $(echo "$runaway" | sed 's/^/      /')
-      确认无用可 kill <PID>"
+      要处理的话用 mactidy why：会先核对是什么进程，再给出可以结束的编号"
 
   # 开机太久
   local boot now days
@@ -668,11 +677,627 @@ EOF6
   printf '\n%s红色 = 需要留意（%s 项）。关闭：mactidy startup off <标签>%s\n' "$D" "$nwarn" "$N"
 }
 
+# ======================= why / fix：卡顿归因与处置 =======================
+# 卡 = 想跑的活 > 能跑的算力。算力按降频打折：有效核数 = 线程数 × 频率上限 × 调度上限；
+# 需求用 5 分钟负载近似，两者之比是「排队倍数」。占用大户各归一类（编译 / 遗留 / 系统服务 /
+# 应用 / AI 会话 / 远程桌面 / 其他），每类对应固定的处置。
+# CPU 用两次 ps 的累计 CPU 时间差算（约 0.3 秒），不用 top（要 3 秒，负载高时会卡住）。
+# 数据流：capture 把现场写成一份文本 → AWK_WHY 只读这份文本 → 输出结论和「可结束清单」。
+# 测试用同样格式的脱敏文件回放（why --replay），所以判断逻辑全在 AWK_WHY 里，不碰真实系统。
+
+SAMPLE_SECS=${MACTIDY_SAMPLE_SECS:-3}        # why 的采样间隔
+TERM_WAIT=${MACTIDY_TERM_WAIT:-10}           # fix 发 TERM 后等多久再复查
+STATE_DIR=${MACTIDY_STATE_DIR:-$HOME/Library/Caches/mactidy}
+STATE_MAX_AGE=600                            # why 的编号 10 分钟内有效
+
+TMPD=
+mk_tmp() {
+  [ -n "$TMPD" ] && return 0
+  TMPD=$(mktemp -d "${TMPDIR:-/tmp}/mactidy.XXXXXX") || return 1
+  trap 'rm -rf "$TMPD"' EXIT
+}
+
+ps_snap() { LC_ALL=$PS_LOCALE ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=; }
+
+# capture 秒数 full|cpu|now
+#   full：why 用，两次快照 + 命令行 + launchd 托管的 pid + 第三方声卡
+#   cpu ：体检用，只要两次快照
+#   now ：fix 用，不等待，只要当前快照和命令行（查保护名单、子进程）
+capture() {
+  local secs=$1 what=$2 therm d id
+  therm=$(pmset -g therm 2>/dev/null)
+  printf '@meta\n'
+  printf 'time %s\nnow %s\n' "$(date '+%F %T')" "$(date +%s)"
+  printf 'boot %s\n' "$(sysctl -n kern.boottime | awk -F'[ ,]+' '{print $4}')"
+  printf 'ncpu %s\nuid %s\nself %s\nhome %s\ninterval %s\n' "$(sysctl -n hw.ncpu)" "$(id -u)" "$$" "$HOME" "$secs"
+  printf '%s\n' "$therm" | awk -F'= *' '/CPU_Speed_Limit/{s=$2+0} /CPU_Scheduler_Limit/{c=$2+0} END{print "speed " s; print "sched " c}'
+  sysctl -n vm.loadavg | awk '{print "load1 " $2; print "load5 " $3; print "load15 " $4}'
+  if [ "$what" != cpu ]; then
+    printf 'front %s\n' "$(lsappinfo info -only pid "$(lsappinfo front 2>/dev/null)" 2>/dev/null | tr -cd '0-9')"
+  fi
+  if [ "$what" = full ]; then
+    printf 'free_pct %s\n' "$(memory_pressure -Q 2>/dev/null | awk -F': *' '/free percentage/{gsub("%","",$2); print $2+0}')"
+    sysctl -n vm.swapusage | awk '{gsub("M","",$6); printf "swap_mb %d\n", $6}'
+    df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2 && $2>0 {printf "disk_avail_gb %d\ndisk_pct %d\n", $4/1048576, 100-$4*100/$2}'
+  fi
+  if [ "$what" != now ]; then printf '@ps1\n'; ps_snap; sleep "$secs"; fi
+  printf '@ps2\n'; ps_snap
+  [ "$what" = cpu ] && return 0
+  printf '@args\n'; LC_ALL=$PS_LOCALE ps -axo pid=,args=
+  [ "$what" = now ] && return 0
+  printf '@launchd\n'; launchctl list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {print $1}'
+  printf '@hal\n'
+  for d in /Library/Audio/Plug-Ins/HAL/*.driver; do
+    [ -e "$d" ] || continue
+    id=$(plutil -extract CFBundleIdentifier raw -o - "$d/Contents/Info.plist" 2>/dev/null)
+    case "$id" in com.apple.*|'') ;; *) printf '%s（%s）\n' "$(basename "$d" .driver)" "$id" ;; esac
+  done
+}
+
+# 给编译的根进程和发起它的会话补上工作目录（只查这几个 pid，lsof 很快）
+add_cwd() {
+  local cap=$1 pids
+  pids=$(awk -v MODE=cwd "$AWK_WHY" "$cap" | tr '\n' ',' | sed 's/,$//')
+  printf '@cwd\n' >> "$cap"
+  [ -z "$pids" ] && return 0
+  lsof -a -d cwd -p "$pids" -Fn 2>/dev/null | awk '/^p/{p=substr($0,2)} /^n/{printf "%s\t%s\n", p, substr($0,2)}' >> "$cap"
+}
+
+AWK_WHY=$(cat <<'AWK'
+# ---------- 解析 ----------
+# ps 的 time 是「分:秒.百分秒」（分钟可以超过 59），etime 是「[[天-]时:]分:秒」
+function tsec(t,   a, n) {
+  n = split(t, a, ":")
+  if (n == 3) return a[1] * 3600 + a[2] * 60 + a[3]
+  if (n == 2) return a[1] * 60 + a[2]
+  return t + 0
+}
+function esec(e,   d, i, a, n) {
+  d = 0; i = index(e, "-")
+  if (i) { d = substr(e, 1, i - 1) + 0; e = substr(e, i + 1) }
+  n = split(e, a, ":")
+  if (n == 3) return d * 86400 + a[1] * 3600 + a[2] * 60 + a[3]
+  if (n == 2) return d * 86400 + a[1] * 60 + a[2]
+  return d * 86400 + a[1]
+}
+function parse_ps(which,   f, n, c, p) {
+  n = split($0, f, " ")
+  if (n < 8) return
+  p = f[1] + 0
+  if (which == "ps1") { T1[p] = tsec(f[5]); return }
+  c = $0
+  sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +/, "", c)
+  NP++; PIDS[NP] = p
+  T2[p] = tsec(f[5]); PP[p] = f[2] + 0; UIDOF[p] = f[3] + 0; STATE[p] = f[4]
+  RSS[p] = f[6] + 0; AGE[p] = esec(f[7]); COMM[p] = c
+}
+
+# ---------- 小工具 ----------
+function base(s,   n, a) { n = split(s, a, "/"); return a[n] }
+# 最外层 .app 的路径（Helper 嵌在主程序的 .app 里，取第一个 .app/ 就是主程序）
+function outer_app(s) { if (match(s, /[^\/]*\.app\//)) return substr(s, 1, RSTART + RLENGTH - 2); return "" }
+function app_label(ap,   s) { s = ap; sub(/^.*\//, "", s); sub(/\.app$/, "", s); return s }
+function dur(s,   h, m) {
+  if (s < 3600) return int(s / 60) " 分钟"
+  h = int(s / 3600); m = int((s - h * 3600) / 60)
+  if (s < 36000) return h " 小时" (m ? " " m " 分钟" : "")
+  if (s < 172800) return h " 小时"
+  return int(s / 86400) " 天"
+}
+function mem(kb) { if (kb >= 1048576) return sprintf("%.1f GB", kb / 1048576); return sprintf("%d MB", kb / 1024) }
+function pc(c) { return sprintf("%d%%", c + 0.5) }
+function tilde(s) { if (HOME != "" && index(s, HOME) == 1) return "~" substr(s, length(HOME) + 1); return s }
+function who(p) { return NAME[p] "（pid " p "）" }
+function mark_up(p, why,   q, s) {
+  q = PP[p]; s = 0
+  while (q > 1 && s++ < 64) { if (!(q in PROT)) PROT[q] = why; q = PP[q] }
+}
+function is_ancestor(a, p,   q, s) {
+  q = PP[p]; s = 0
+  while (q > 0 && s++ < 64) { if (q == a) return 1; if (q == 1) return 0; q = PP[q] }
+  return 0
+}
+function is_build(p,   n, a) {
+  n = NAME[p]
+  if (n in BUILD) return 1
+  if (n ~ /^(build[-_]script[-_]|cargo-)/) return 1
+  if (n == "node" || n == "bun") {
+    a = ARGS[p]
+    if (a ~ /\/(pnpm|npm|yarn|npx|tsc|esbuild|webpack|rollup|turbo|tauri)(\.c?js)?( |$)/ || a ~ /vite(\.js)? build/) return 1
+  }
+  return 0
+}
+# cargo run / tauri dev / pnpm dev 之类：它下面跑起来的程序不算编译
+function is_runner(p) { return (ARGS[p] ~ / (run|dev|start|preview|serve)( |$)/) }
+function hint(label, n) {
+  if (label ~ /Chrome|Edge|Chromium|Arc|Brave/) return "浏览器标签页太多：用浏览器自带的任务管理器（Chrome：⇧Esc）找出耗资源的标签关掉"
+  if (n ~ /^(node|bun|deno)$/) return "Node 进程：看看是不是忘了关的 dev server / watch"
+  if (n ~ /^rust-analyzer/) return "代码分析：关掉不用的项目窗口，它就会停下"
+  if (label ~ /Docker|OrbStack/ || n ~ /^(qemu|vfkit|hyperkit)/) return "容器虚拟机：不用时退出，或调低分配的 CPU"
+  return "不在用的话可以退出"
+}
+# 加一条结论。kind：tree = 连子进程一起 TERM，term = 只 TERM 这一个，quit = 让 App 正常退出，
+# admin = 弹系统授权框后 TERM（root 进程），空 = 只给建议
+function item(lv, cat, cpu, kind, pid, l1, l2, app) {
+  if (kind != "" && (pid in PROT)) { l2 = l2 (l2 == "" ? "" : "；") "受保护（" PROT[pid] "），不提供结束"; kind = "" }
+  if ((kind == "term" || kind == "tree" || kind == "quit") && UIDOF[pid] != MYUID) { l2 = l2 "；属于其他用户，不提供结束"; kind = "" }
+  NI++; I_LV[NI] = lv; I_CAT[NI] = cat; I_CPU[NI] = cpu; I_KIND[NI] = kind; I_PID[NI] = pid
+  I_L1[NI] = l1; I_L2[NI] = l2; I_APP[NI] = (app == "" ? "-" : app)
+}
+
+BEGIN { sec = "" }
+/^@/ { sec = substr($0, 2); next }
+sec == "meta"    { v = $0; sub(/^[^ ]+ ?/, "", v); M[$1] = v; next }
+sec == "ps1" || sec == "ps2" { parse_ps(sec); next }
+sec == "args"    { p = $1 + 0; v = $0; sub(/^ *[0-9]+ ?/, "", v); ARGS[p] = v; next }
+sec == "launchd" { LD[$1 + 0] = 1; next }
+sec == "hal"     { if ($0 != "") HALS = HALS (HALS == "" ? "" : "、") $0; next }
+sec == "cwd"     { p = $1 + 0; v = $0; sub(/^[0-9]+\t/, "", v); CWD[p] = v; next }
+
+END {
+  # ---------- 阈值（来自真实卡顿现场，见 README 的说明） ----------
+  H_HEADLESS = 2 * 3600     # 无头浏览器跑了这么久还在，多半是测试没清理；刚启动的可能还有测试在用
+  H_LEFTOVER = 12 * 3600    # 父进程已退出的 dev server、开发版程序
+  H_STUCK    = 3600         # 一路编译超过 1 小时，疑似卡住
+  BUILD_ACTIVE = 20         # 一路编译合计 CPU 超过这个才算「在跑」（%）
+
+  HOME = M["home"]; IV = M["interval"] + 0; if (IV <= 0) IV = 1
+  NCPU = M["ncpu"] + 0; if (NCPU <= 0) NCPU = 1
+  SPEED = (M["speed"] == "") ? 100 : M["speed"] + 0
+  SCHED = (M["sched"] == "") ? 100 : M["sched"] + 0
+  SELF = M["self"] + 0; MYUID = M["uid"] + 0; FRONT = M["front"] + 0
+
+  # ---------- 区间 CPU ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; NAME[p] = base(COMM[p]); AP[p] = outer_app(COMM[p])
+    d = (p in T1) ? T2[p] - T1[p] : T2[p]; if (d < 0) d = T2[p]
+    CPU[p] = d / IV * 100
+    if (p == SELF || PP[p] == SELF) SKIP[p] = 1; else BUSY += CPU[p]
+  }
+  if (MODE == "cpu") {
+    for (i = 1; i <= NP; i++) { p = PIDS[i]; if (!(p in SKIP)) printf "%.1f\t%d\t%d\t%d\t%s\n", CPU[p], RSS[p], p, AGE[p], COMM[p] }
+    printf "TOTAL\t%.1f\n", BUSY
+    exit
+  }
+
+  split("rustc cargo clippy-driver rustdoc clang clang++ cc c++ gcc g++ cc1 cc1plus cc1obj swift-frontend swiftc swift-build swift-driver ld ld64 ld-classic lld ld.lld rust-lld ar ranlib libtool dsymutil xcodebuild SWBBuildService XCBBuildService ibtool ibtoold actool momc go tsc esbuild make gmake cmake ninja gradle bazel pnpm npm yarn", t, " ")
+  for (k in t) BUILD[t[k]] = 1
+  split("claude codex opencode Terminal iTerm2 kernel_task launchd WindowServer loginwindow Finder Dock SystemUIServer", t, " ")
+  for (k in t) PROTN[t[k]] = 1
+
+  # ---------- 保护名单：AI 会话、托管它们的进程（终端、makit 等）、mactidy 自己的上级、前台应用 ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; n = NAME[p]
+    if (n == "claude" || n == "codex" || n == "opencode" || (n ~ /^node/ && ARGS[p] ~ /(claude-code|@anthropic-ai\/|\/claude( |$)|\/codex( |$))/)) E[p] = 1
+  }
+  for (i = 1; i <= NP; i++) { p = PIDS[i]; if (p in E) { PROT[p] = "AI 会话"; mark_up(p, "托管着 AI 会话") } }
+  if (SELF > 0) { PROT[SELF] = "mactidy 自己"; mark_up(SELF, "mactidy 运行在它下面") }
+  FRONTAP = (FRONT > 0) ? AP[FRONT] : ""
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; n = NAME[p]
+    if (p in PROT) continue
+    if (p < 100) PROT[p] = "系统进程"
+    else if ((n in PROTN) || n ~ /^makit/) PROT[p] = "保护名单"
+    else if (p == FRONT || (FRONTAP != "" && AP[p] == FRONTAP)) PROT[p] = "前台应用"
+  }
+  if (MODE == "prot") { t0 = TARGET + 0; if (t0 in PROT) print PROT[t0]; exit }
+  if (MODE == "desc") { t0 = TARGET + 0; for (i = 1; i <= NP; i++) { p = PIDS[i]; if (is_ancestor(t0, p)) print p }; exit }
+
+  # ---------- 无头浏览器：按最上层的 --headless 进程分组 ----------
+  for (i = 1; i <= NP; i++) { p = PIDS[i]; if (ARGS[p] ~ /--headless/ || NAME[p] ~ /headless/) HL[p] = 1 }
+  for (i = 1; i <= NP; i++) { p = PIDS[i]; if ((p in HL) && !(PP[p] in HL)) HLMAIN[p] = 1 }
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; q = p; s = 0
+    while (q > 1 && s++ < 64) { if (q in HLMAIN) { HLG[p] = q; break }; q = PP[q] }
+  }
+  # App 的主进程（.app/Contents/MacOS/ 下面一层）；无头浏览器和用户自己的浏览器可能是同一个 .app，不能混
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if (AP[p] != "" && !(p in HLG) && index(COMM[p], AP[p] "/Contents/MacOS/") == 1 && index(substr(COMM[p], length(AP[p]) + 17), "/") == 0) MAINOF[AP[p]] = p
+  }
+
+  # ---------- A 编译：沿父进程往上找最上层的构建工具，按它分组，一组算一路 ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if ((p in SKIP) || (p in E) || (p in HLG)) continue
+    q = p; s = 0; root = 0; near = 0
+    while (q > 1 && s++ < 64) {
+      if (q in E) break
+      if (is_build(q)) { if (!near) near = q; root = q }
+      q = PP[q]
+    }
+    if (root && near != p && is_runner(near)) root = 0
+    if (!root) continue
+    A[p] = root; GC[root] += CPU[p]; GR[root] += RSS[p]
+    if (!(root in GSEEN)) { GSEEN[root] = 1; NG++; GROOT[NG] = root }
+  }
+  for (g = 1; g <= NG; g++) {
+    r = GROOT[g]; q = PP[r]; s = 0
+    while (q > 1 && s++ < 64) { if (q in E) { SESS[r] = q; break }; q = PP[q] }
+  }
+  if (MODE == "cwd") { for (g = 1; g <= NG; g++) { r = GROOT[g]; print r; if (r in SESS) print SESS[r] }; exit }
+
+  HAVEXB = 0
+  for (g = 1; g <= NG; g++) if (NAME[GROOT[g]] == "xcodebuild") HAVEXB = 1
+  NACT = 0
+  for (g = 1; g <= NG; g++) {
+    r = GROOT[g]; GSTOP[r] = (STATE[r] ~ /^T/)
+    # xcodebuild 的构建服务可能由 launchd 拉起、不在它名下，有 xcodebuild 时不另算一路
+    if (GC[r] >= BUILD_ACTIVE && !GSTOP[r] && !(HAVEXB && NAME[r] ~ /BuildService$/)) { NACT++; GACT[r] = 1 }
+  }
+  for (g = 1; g <= NG; g++) {
+    r = GROOT[g]
+    if (!(GC[r] >= BUILD_ACTIVE || (AGE[r] >= H_STUCK && GC[r] >= 5) || GSTOP[r])) continue
+    SBUILD += GC[r]
+    stuck = (AGE[r] >= H_STUCK && !GSTOP[r])
+    lv = (NACT >= 2 && (r in GACT)) ? 1 : (stuck ? 2 : 3)
+    l2 = "项目 " ((r in CWD) ? tilde(CWD[r]) : "（目录未知）") " · 已 " dur(AGE[r])
+    if (stuck) l2 = l2 "，疑似卡住"
+    if (GSTOP[r]) { l2 = l2 " · 已被暂停，不占 CPU"; lv = 3 }
+    if (r in SESS) {
+      ss = SESS[r]; sid = ""; a = ARGS[ss]
+      if (match(a, /(-r|--resume)[ =][0-9a-f]+/)) { sid = substr(a, RSTART, RLENGTH); sub(/^[^ =]+[ =]/, "", sid); sid = "，会话 " substr(sid, 1, 8) }
+      l2 = l2 " · 由 " NAME[ss] "（pid " ss sid "）发起"
+      if ((ss in CWD) && CWD[ss] != CWD[r]) l2 = l2 "，在 " tilde(CWD[ss])
+    } else if (PP[r] > 1) l2 = l2 " · 父进程 " who(PP[r])
+    item(lv, "编译", GC[r], "tree", r, pc(GC[r]) "  " mem(GR[r]) " · " who(r), l2, "")
+  }
+
+  # ---------- B 遗留 / 孤儿 ----------
+  for (i = 1; i <= NP; i++) { p = PIDS[i]; if (p in HLG) { h = HLG[p]; HC[h] += CPU[p]; HR[h] += RSS[p]; HN[h]++ } }
+  for (i = 1; i <= NP; i++) {
+    h = PIDS[i]
+    if (!(h in HLMAIN)) continue
+    if (AGE[h] >= H_HEADLESS) {
+      SB += HC[h]
+      why = "已运行 " dur(AGE[h]) "，多半是测试脚本没清理"
+      if (HN[h] > 1) why = why "；连同 " (HN[h] - 1) " 个子进程一起结束"
+      item(HC[h] >= 80 ? 1 : 2, "遗留", HC[h], "tree", h, pc(HC[h]) "  " mem(HR[h]) " · 无头浏览器 " who(h), why, "")
+    } else if (HC[h] >= 50) {
+      item(3, "无头浏览器", HC[h], "", h, pc(HC[h]) "  " mem(HR[h]) " · " who(h), "刚启动 " dur(AGE[h]) "，可能还有测试在用，不列为可结束", "")
+    }
+  }
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if ((p in SKIP) || (p in E) || (p in HLG) || (p in A)) continue
+    n = NAME[p]; why = ""; cat = "遗留"
+    devpath = (COMM[p] ~ /\/(\.worktrees|DerivedData)\// || COMM[p] ~ /target[^\/]*\/([^\/]+\/)?(debug|release|devfast)\//)
+    if (n ~ /(Helper|Renderer|GPU)/ && PP[p] == 1 && AP[p] != "" && !(AP[p] in MAINOF) && !(p in LD)) {
+      if (CPU[p] >= 5 || RSS[p] >= 307200) { cat = "孤儿进程"; why = "所属的 " app_label(AP[p]) " 已经退出，它还留着" }
+    } else if (n ~ /^com\.apple\.WebKit\.(WebContent|GPU)/ && CPU[p] >= 50 && AGE[p] >= 1800) {
+      cat = "网页进程"; why = "持续高占用，已运行 " dur(AGE[p]) "；结束只会让对应的网页重新加载"
+    } else if (PP[p] == 1 && !(p in LD) && AGE[p] >= H_LEFTOVER && (n ~ /^(node|bun|deno)$/ || (n ~ /^[Pp]ython/ && ARGS[p] ~ /(http\.server|pytest)/))) {
+      if (CPU[p] >= 5 || RSS[p] >= 204800) why = "开发服务 / 测试进程，父进程已退出，已运行 " dur(AGE[p])
+    } else if (devpath && !(p in LD) && AGE[p] >= H_LEFTOVER) {
+      if (CPU[p] >= 5 || RSS[p] >= 204800) { cat = "开发版程序"; why = "从构建目录启动，已运行 " dur(AGE[p]) "；还在用就忽略" }
+    }
+    if (why == "") continue
+    SB += CPU[p]; BFLAG[p] = 1
+    item(CPU[p] >= 80 ? 1 : 2, cat, CPU[p], "term", p, pc(CPU[p]) "  " mem(RSS[p]) " · " who(p), why, "")
+  }
+
+  # ---------- C 系统服务：和基线比 ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if ((p in SKIP) || (p in A) || (p in BFLAG) || (p in HLG) || (p in E)) continue
+    n = NAME[p]; c = CPU[p]; l1 = pc(c) "  " mem(RSS[p]) " · " who(p); hit = 0
+    if (n ~ /^(mds|mds_stores|mdworker|mdworker_shared|corespotlightd)$/) {
+      CN_[p] = 1; MDS += c; MDSR += RSS[p]; if (!MDSP || c > CPU[MDSP]) MDSP = p; continue
+    }
+    if (n == "coreaudiod") {
+      CN_[p] = 1
+      if (RSS[p] > 1048576 || c > 30) {
+        l2 = "系统音频服务异常（已运行 " dur(AGE[p]) "）；结束后系统会自动拉起，声音断一两秒；需要管理员授权"
+        if (HALS != "") l2 = l2 "。装了第三方虚拟声卡：" HALS "，是常见诱因，不用的话卸载对应软件"
+        item((RSS[p] > 4194304 || c > 60) ? 1 : 2, "系统服务", c, (UIDOF[p] == MYUID) ? "term" : "admin", p, l1, l2, ""); hit = 1
+      }
+    } else if (n == "fileproviderd") {
+      CN_[p] = 1
+      if (c > 50) { item(2, "系统服务", c, "term", p, l1, "云盘同步卡住时会一直占 CPU；结束后 launchd 会自动拉起，同步中断一下", ""); hit = 1 }
+    } else if (n == "WindowServer") {
+      CN_[p] = 1; WS = c
+      if (c > 60) { item(2, "系统服务", c, "", p, l1, "窗口合成负载高：看看远程桌面 / 录屏软件、外接屏数量；「辅助功能 → 显示」里可开「降低透明度」", ""); hit = 1 }
+    } else if (tolower(n) ~ /^xprotect/) {
+      CN_[p] = 1
+      if (c > 30) { item(3, "系统服务", c, "", p, l1, "在扫描新生成的可执行文件，通常是编译引起的；不建议关闭", ""); hit = 1 }
+    } else if (n ~ /^(PerfPowerServices|runningboardd|sysmond)$/) {
+      CN_[p] = 1
+      if (c > 30) { item(3, "系统服务", c, "", p, l1, "系统监控服务偏高；持续几小时的话重启电脑", ""); hit = 1 }
+    } else if (n == "kernel_task") {
+      CN_[p] = 1
+      if (c > 50) { item(2, "系统服务", c, "", p, l1, "系统在压住 CPU 给机器降温，根因是过热（见「降频」）", ""); hit = 1 }
+    }
+    if (hit) { SC += c; NSC++; SCN = SCN (SCN == "" ? "" : "、") n }
+  }
+  if (MDS > 50) {
+    l2 = "构建目录也在被索引的话会一直忙：把目录改名为 xxx.noindex 再软链回原名，或加进「系统设置 → Spotlight → 搜索隐私」"
+    item(2, "系统服务", MDS, "", MDSP, pc(MDS) "  " mem(MDSR) " · Spotlight 索引（mds / mdworker）", l2, "")
+    SC += MDS; NSC++; SCN = SCN (SCN == "" ? "" : "、") "Spotlight"
+  }
+
+  # ---------- E AI 会话（只报告，不结束） ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; if (!(p in E)) continue
+    NE++; EC += CPU[p]; ER += RSS[p]; EP[NE] = p
+  }
+  if (NE > 0 && (EC >= 30 || NE >= 4 || ER >= 4194304)) {
+    for (i = 2; i <= NE; i++) { k = EP[i]; j = i - 1; while (j >= 1 && CPU[EP[j]] < CPU[k]) { EP[j + 1] = EP[j]; j-- }; EP[j + 1] = k }
+    top = ""
+    for (i = 1; i <= NE && i <= 3; i++) top = top (i > 1 ? "、" : "") "pid " EP[i] " " pc(CPU[EP[i]])
+    item(EC >= 100 ? 2 : 3, "AI 会话", EC, "", 0, "×" NE " · " pc(EC) "  " mem(ER), "不会被结束；关掉暂时不用的会话。最忙的：" top, "")
+  }
+
+  # ---------- F 远程桌面 / 录屏、D 应用、G 其他：按 .app 合并 ----------
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if ((p in SKIP) || (p in A) || (p in BFLAG) || (p in HLG) || (p in E) || (p in CN_)) continue
+    u = (AP[p] != "") ? AP[p] : ("pid:" p)
+    UC[u] += CPU[p]; UR[u] += RSS[p]
+    if (!(u in USEEN)) { USEEN[u] = 1; NU++; UNIT[NU] = u; UPID[u] = p }
+    if (AP[p] != "" && (AP[p] in MAINOF)) UPID[u] = MAINOF[AP[p]]
+  }
+  for (k = 1; k <= NU; k++) {
+    u = UNIT[k]; m = UPID[u]; isapp = (substr(u, 1, 4) != "pid:")
+    label = isapp ? app_label(u) : NAME[m]
+    l1 = pc(UC[u]) "  " mem(UR[u]) " · " label "（" (isapp ? "主进程 " : "") "pid " m "）"
+    if (tolower(label) ~ /^(rustdesk|todesk|todesk_service|sunloginclient|awesun|teamviewer|anydesk|parsec|parsecd|obs)$/) {
+      FC += UC[u]
+      if (UC[u] >= 5 || WS >= 30)
+        item(UC[u] >= 5 ? 2 : 3, "远程桌面", UC[u], (isapp && (u in MAINOF)) ? "quit" : "", m, l1, "有人连着时会持续抓屏、拉高 WindowServer；没人在连的话建议退出", label)
+      continue
+    }
+    if (UC[u] > TOPUC) { TOPUC = UC[u]; TOPUL = label }
+    if (isapp && (UR[u] > 2097152 || (AGE[m] > 259200 && UC[u] > 20))) {
+      why = (UR[u] > 2097152) ? "内存占用大" : ("已运行 " dur(AGE[m]) " 且一直占 CPU")
+      lv = (UC[u] >= 50 || UR[u] > 4194304) ? 2 : 3
+      if (m in PROT) item(lv, "应用", UC[u], "", m, l1, why "；受保护（" PROT[m] "），只报告占用", label)
+      else item(lv, "应用", UC[u], (u in MAINOF) ? "quit" : "", m, l1, why "；退出再打开可以释放（正常退出，不强杀）", label)
+    } else if (UC[u] >= 50) {
+      item(2, "其他", UC[u], "", m, l1, (m in PROT) ? "受保护（" PROT[m] "），只报告占用" : hint(label, NAME[m]), "")
+    } else if (UR[u] >= 3145728) {
+      item(3, "其他", UC[u], "", m, l1, (m in PROT) ? "受保护（" PROT[m] "），只报告占用" : "内存大户；不在用的话可以退出", "")
+    }
+  }
+
+  # ---------- 机器层面：降频、内存、磁盘、刚开机 ----------
+  EFF = NCPU * SPEED / 100 * SCHED / 100; if (EFF < 0.1) EFF = 0.1
+  L5 = M["load5"] + 0; Q = L5 / EFF; BUSYP = BUSY / NCPU; if (BUSYP > 100) BUSYP = 100
+  UPT = M["now"] - M["boot"]
+  if (SPEED < 100 || SCHED < 100) {
+    l1 = "CPU 频率上限 " SPEED "%" (SCHED < 100 ? "，调度上限 " SCHED "%" : "")
+    l2 = "关进程只能减少需求，算力要靠散热恢复：垫高底座、清理出风口；负载低时也回不到 100% 多半是硬件（风扇积灰、硅脂老化、电池老化）"
+    item((SPEED < 60 || SCHED < 60) ? 1 : 2, "降频", 0, "", 0, l1, l2, "")
+  }
+  if (M["free_pct"] != "") {
+    fp = M["free_pct"] + 0
+    if (fp < 15) item(1, "内存", 0, "", 0, "系统可用只剩 " fp "%", "系统在频繁压缩 / 换页；关掉占内存多的应用最有效", "")
+    else if (fp < 30) item(2, "内存", 0, "", 0, "系统可用 " fp "%", "内存偏紧", "")
+  }
+  if (M["swap_mb"] + 0 >= 4096) item(2, "内存", 0, "", 0, "交换区已用 " sprintf("%.1f GB", M["swap_mb"] / 1024), "之前内存吃紧过；被换出的应用切回来会卡一下，重启可清空", "")
+  if (M["disk_avail_gb"] != "" && (M["disk_avail_gb"] + 0 < 20 || M["disk_pct"] + 0 >= 90))
+    item(1, "磁盘", 0, "", 0, "系统盘只剩 " M["disk_avail_gb"] " GB（已用 " M["disk_pct"] "%）", "SSD 快满时写入变慢、交换区没地方放；运行 mactidy 看清理方向", "")
+  if (M["boot"] != "" && UPT >= 0 && UPT < 900)
+    item(2, "刚开机", 0, "", 0, "开机 " dur(UPT), "系统在重建索引、恢复应用和会话，通常 10–20 分钟后回落；这段时间少开新任务", "")
+
+  # ---------- 输出 ----------
+  for (i = 1; i <= NI; i++) ORD[i] = i
+  for (i = 2; i <= NI; i++) {
+    k = ORD[i]; j = i - 1
+    while (j >= 1 && (I_LV[ORD[j]] > I_LV[k] || (I_LV[ORD[j]] == I_LV[k] && I_CPU[ORD[j]] < I_CPU[k]))) { ORD[j + 1] = ORD[j]; j-- }
+    ORD[j + 1] = k
+  }
+  printf "#busy\t%d\n", BUSYP + 0.5 > ACT
+
+  if (BRIEF) printf "mactidy why %s · 采样 %s 秒 · 开机 %s · CPU 按线程计（100%% = 1 个线程）\n", M["time"], IV, dur(UPT)
+  else printf "%smactidy why%s  %s · 采样 %s 秒 · 开机 %s  %s（CPU 按线程计，100%% = 占满 1 个线程）%s\n\n", CB, CN, M["time"], IV, dur(UPT), CD, CN
+
+  qs = sprintf("%.1f", Q)
+  if (Q >= 2) head = CR "CPU 排队 " qs " 倍" CN
+  else if (Q >= 1) head = CY "CPU 排队 " qs " 倍" CN
+  else head = CG "CPU 不排队" CN "（" qs " 倍）"
+  effs = sprintf("%.1f 核", EFF)
+  if (SPEED < 100 || SCHED < 100) effs = effs "（" NCPU " 线程 × 频率上限 " SPEED "%" (SCHED < 100 ? " × 调度上限 " SCHED "%" : "") "）"
+  printf "结论：%s —— 5 分钟负载 %s，有效算力 %s，当前忙碌 %d%%\n", head, M["load5"], effs, BUSYP + 0.5
+
+  pad = "      "; bv = 0; bt = ""
+  if (SBUILD > bv) { bv = SBUILD; bt = (NACT >= 2 ? NACT " 路编译同时在跑（合计 " : "编译（") pc(SBUILD) "）" }
+  if (SB > bv)     { bv = SB; bt = "遗留 / 孤儿进程（" pc(SB) "）" }
+  if (SC > bv)     { bv = SC; bt = "系统服务异常：" SCN "（" (NSC > 1 ? "合计 " : "") pc(SC) "）" }
+  if (EC > bv)     { bv = EC; bt = "AI 会话 ×" NE "（" pc(EC) "）" }
+  if (FC > bv)     { bv = FC; bt = "远程桌面 / 录屏（" pc(FC) "）" }
+  if (TOPUC > bv)  { bv = TOPUC; bt = TOPUL "（" pc(TOPUC) "）" }
+  sev = 0; for (i = 1; i <= NI; i++) if (I_LV[i] == 1) sev = 1
+  if (Q >= 1 || BUSYP >= 70) {
+    if (bv >= 20 && bv >= 0.3 * BUSY) printf "%s主要原因：%s\n", pad, bt
+    else printf "%s没有单一主因：占用分散在很多进程上\n", pad
+    if (BUSYP < 50) printf "%sCPU 实际只忙 %d%%：排队多半是在等磁盘或内存换页\n", pad, BUSYP + 0.5
+    if (SPEED < 60 && SCHED >= 60) printf "%s降频放大了问题：满频时同样的负载只排队 %.1f 倍\n", pad, L5 / NCPU
+  } else if (!sev) printf "%s现在不卡。如果刚才卡过，现场已经过去了\n", pad
+
+  if (!BRIEF) printf "\n"
+  num = 0; shown = 0; more = 0; fixl = ""; allf = ""
+  for (i = 1; i <= NI; i++) {
+    k = ORD[i]
+    if (BRIEF && shown >= 7) { more++; continue }
+    shown++
+    lvw = (I_LV[k] == 1) ? CR "严重" CN : ((I_LV[k] == 2) ? CY "注意" CN : CD "提示" CN)
+    if (I_KIND[k] != "") {
+      num++; tag = "[" num "]"; allf = allf " " num; if (I_LV[k] <= 2) fixl = fixl " " num
+      printf "%d\t%s\t%d\t%s\t%s\t%s · %s\n", num, I_KIND[k], I_PID[k], COMM[I_PID[k]], I_APP[k], I_CAT[k], NAME[I_PID[k]] > ACT
+    } else tag = " - "
+    printf "%s %s · %s · %s\n", tag, lvw, I_CAT[k], I_L1[k]
+    if (I_L2[k] != "") printf "    %s%s%s\n", CD, I_L2[k], CN
+  }
+  if (more) printf "（另有 %d 项，运行 mactidy why 看全部）\n", more
+  if (allf != "") {
+    if (fixl == "") fixl = allf
+    printf "%s处理：mactidy fix%s   %s（只动你选的编号；动手前再核对 pid、启动时间和程序路径）%s\n", (BRIEF ? "" : "\n"), fixl, CD, CN
+  } else if (NI > 0) printf "%s以上只是建议，没有可以直接结束的进程\n", (BRIEF ? "" : "\n")
+}
+AWK
+)
+
+analyze() {  # analyze 现场文件 brief(0/1) 动作文件
+  local r=$R y=$Y g=$G b=$B d=$D n=$N
+  [ "$2" = 1 ] && { r=; y=; g=; b=; d=; n=; }
+  awk -v MODE=report -v BRIEF="$2" -v ACT="$3" -v CR="$r" -v CY="$y" -v CG="$g" -v CB="$b" -v CD="$d" -v CN="$n" "$AWK_WHY" "$1"
+}
+
+# 动作文件 → 状态文件：补上每个 pid 的启动时间，fix 靠它认出「还是不是原来那个进程」
+# save_state 动作文件 live(1)|replay(0)
+save_state() {
+  local act=$1 live=$2 pids="" ls=""
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" || return 1
+  [ "$live" = 1 ] && pids=$(awk -F'\t' '!/^#/{print $3}' "$act" | tr '\n' ',' | sed 's/,$//')
+  # 启动时间原样保留（"Jan  1" 里的两个空格也要留着，fix 时逐字比较）
+  [ -n "$pids" ] && ls=$(ps -o pid=,lstart= -p "$pids" 2>/dev/null | awk '{l=$0; sub(/^ *[0-9]+ +/,"",l); sub(/ +$/,"",l); print $1 "\t" l}')
+  mk_tmp || return 1
+  printf '#\n%s\n' "$ls" > "$TMPD/lstart"
+  (umask 077
+   awk -F'\t' -v OFS='\t' -v now="$(date +%s)" -v live="$live" '
+     NR==FNR { if ($1 != "#" && $1 != "") L[$1]=$2; next }
+     /^#busy/ { print "#mactidy-why", now, $2; next }
+     { print $1, $2, $3, (live && ($3 in L)) ? L[$3] : "replay", $4, $5, $6 }' "$TMPD/lstart" "$act" > "$STATE_DIR/last-why.tsv")
+}
+
+cmd_why() {
+  local brief=0 replay="" keep=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --brief) brief=1 ;;
+      --replay) replay=$2; shift ;;   # 测试用：读一份现场文件，不碰真实系统
+      --save) keep=$2; shift ;;       # 把这次的现场存下来（含完整命令行，做测试用例前要先脱敏）
+      *) echo "用法：mactidy why [--brief]"; return 1 ;;
+    esac
+    shift
+  done
+  mk_tmp || return 1
+  local cap="$TMPD/why.cap" act="$TMPD/why.act"
+  if [ -n "$replay" ]; then
+    cp "$replay" "$cap" || return 1
+  else
+    capture "$SAMPLE_SECS" full > "$cap"
+    add_cwd "$cap"
+  fi
+  [ -n "$keep" ] && (umask 077; cp "$cap" "$keep")
+  analyze "$cap" "$brief" "$act" || return 1
+  if [ -n "$replay" ]; then save_state "$act" 0; else save_state "$act" 1; fi
+}
+
+# 当前 CPU 忙碌百分比（占全部线程），采样 $1 秒
+cpu_busy() {
+  mk_tmp || return 1
+  capture "$1" cpu > "$TMPD/busy.cap"
+  awk -v MODE=cpu "$AWK_WHY" "$TMPD/busy.cap" | awk -F'\t' -v c="$(sysctl -n hw.ncpu)" '$1=="TOTAL"{v=int($2/c+0.5); if (v>100) v=100; print v}'
+}
+
+# wait_gone 秒数 pid…：都退出了返回 0；否则把还活着的放进 ALIVE 返回 1（僵尸进程算已退出）
+wait_gone() {
+  local secs=$1 i=0 p st; shift
+  while :; do
+    ALIVE=""
+    for p in "$@"; do
+      st=$(ps -o state= -p "$p" 2>/dev/null)
+      case "$st" in ''|Z*) ;; *) ALIVE="$ALIVE $p" ;; esac
+    done
+    [ -z "$ALIVE" ] && return 0
+    [ $i -ge $(( secs * 2 )) ] && return 1
+    sleep 0.5; i=$((i + 1))
+  done
+}
+
+# 执行一个编号。核对三样：pid 还在、启动时间没变、程序路径没变；再现场查一次保护名单
+fix_one() {
+  local n=$1 force=$2 line kind pid lstart comm app label cur_l cur_c why targets sig
+  line=$(awk -F'\t' -v n="$n" '!/^#/ && $1==n' "$STATE_DIR/last-why.tsv")
+  [ -z "$line" ] && { printf '%s[%s] 上次的结果里没有这个编号%s\n' "$R" "$n" "$N"; return 1; }
+  IFS=$'\t' read -r _ kind pid lstart comm app label <<EOF
+$line
+EOF
+  printf '%s[%s] %s（pid %s）%s\n' "$B" "$n" "$label" "$pid" "$N"
+  cur_l=$(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/ *$//')
+  if [ -z "$cur_l" ]; then printf '    已经退出了，不用处理\n'; return 0; fi
+  cur_c=$(LC_ALL=$PS_LOCALE ps -o comm= -p "$pid" 2>/dev/null)
+  if [ "$cur_l" != "$lstart" ] || [ "$cur_c" != "$comm" ]; then
+    printf '    %s拒绝：pid %s 已经不是原来那个进程（启动时间或程序路径变了），没有动它%s\n' "$R" "$pid" "$N"; return 1
+  fi
+  mk_tmp || return 1
+  capture 0 now > "$TMPD/now.cap"
+  why=$(awk -v MODE=prot -v TARGET="$pid" "$AWK_WHY" "$TMPD/now.cap")
+  [ -n "$why" ] && { printf '    %s拒绝：它在保护名单里（%s）%s\n' "$R" "$why" "$N"; return 1; }
+
+  targets=$pid
+  case "$kind" in
+    tree)
+      targets="$pid $(awk -v MODE=desc -v TARGET="$pid" "$AWK_WHY" "$TMPD/now.cap" | tr '\n' ' ')"
+      kill -TERM $targets 2>/dev/null ;;
+    term)  kill -TERM "$pid" 2>/dev/null ;;
+    quit)  osascript -e "tell application \"$app\" to quit" >/dev/null 2>&1 ;;
+    admin) osascript -e "do shell script \"/bin/kill -TERM $pid\" with administrator privileges" >/dev/null 2>&1 \
+             || { printf '    没有授权，没有执行\n'; return 1; } ;;
+    *) printf '    这一项只给建议，不自动处理\n'; return 1 ;;
+  esac
+  if wait_gone "$TERM_WAIT" $targets; then printf '    %s已结束%s\n' "$G" "$N"; return 0; fi
+
+  if [ "$kind" = quit ]; then
+    printf '    %s%s 秒后还没退出：可能在等你保存或确认，请切过去处理（不会强杀 App）%s\n' "$Y" "$TERM_WAIT" "$N"; return 1
+  fi
+  if [ "$force" = 1 ] || { [ -t 0 ] && confirm "    ${TERM_WAIT} 秒后还有进程没退出（pid${ALIVE}），发 KILL 强制结束？"; }; then
+    if [ "$kind" = admin ]; then
+      osascript -e "do shell script \"/bin/kill -KILL $pid\" with administrator privileges" >/dev/null 2>&1
+    else
+      kill -KILL $ALIVE 2>/dev/null
+    fi
+    if wait_gone 3 $targets; then printf '    %s已强制结束%s\n' "$G" "$N"; return 0; fi
+    printf '    %s还是没退出（pid%s）%s\n' "$R" "$ALIVE" "$N"; return 1
+  fi
+  printf '    %s%s 秒后还没退出（pid%s），可能还在收尾。要强制结束：mactidy fix %s --kill%s\n' "$Y" "$TERM_WAIT" "$ALIVE" "$n" "$N"
+  return 1
+}
+
+cmd_fix() {
+  local nums="" force=0 a st="$STATE_DIR/last-why.tsv" ts before after rc=0
+  for a in "$@"; do
+    case "$a" in
+      --kill) force=1 ;;
+      ''|*[!0-9]*) echo "用法：mactidy fix [编号…] [--kill]"; return 1 ;;
+      *) nums="$nums $a" ;;
+    esac
+  done
+  if [ -z "$nums" ]; then
+    # 没给编号：现场跑一次 why；交互终端逐条问，非交互只列出
+    cmd_why || return 1
+    if [ ! -t 0 ]; then
+      printf '\n%s非交互环境：只列出，不执行。要处理就运行 mactidy fix <编号>%s\n' "$Y" "$N"; return 0
+    fi
+    local line num label pick=""
+    while IFS=$'\t' read -r num _ _ _ _ _ label; do
+      case "$num" in ''|\#*) continue ;; esac
+      confirm "处理 [$num] $label？" </dev/tty && pick="$pick $num"
+    done < "$st"
+    nums=$pick
+    [ -z "$nums" ] && { echo "没有选任何一项"; return 0; }
+  else
+    [ -f "$st" ] || { echo "还没有编号：先运行 mactidy why"; return 1; }
+    ts=$(awk -F'\t' '/^#mactidy-why/{print $2}' "$st")
+    if [ $(( $(date +%s) - ${ts:-0} )) -gt "$STATE_MAX_AGE" ]; then
+      echo "上次 mactidy why 已经超过 10 分钟，编号可能过时了：请重新运行 mactidy why 再选"; return 1
+    fi
+  fi
+  before=$(awk -F'\t' '/^#mactidy-why/{print $3}' "$st")
+  for a in $nums; do fix_one "$a" "$force" || rc=1; done
+  after=$(cpu_busy "$SAMPLE_SECS")
+  printf '\nCPU 忙碌 %s%% → %s%%（采样 %s 秒；负载平均值要几分钟才降得下来，稍后再跑 mactidy why 看效果）\n' "$before" "$after" "$SAMPLE_SECS"
+  return $rc
+}
+
 case "$SUBCMD" in
   startup)   cmd_startup "$@"; exit $? ;;
   apps)      cmd_apps "$@"; exit $? ;;
   jobs)      cmd_jobs; exit $? ;;
   uninstall) cmd_uninstall "$@"; exit $? ;;
+  why)       cmd_why "$@"; exit $? ;;
+  fix)       cmd_fix "$@"; exit $? ;;
 esac
 
 if [ $WATCH -eq 1 ]; then

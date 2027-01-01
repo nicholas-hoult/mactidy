@@ -1,0 +1,82 @@
+@meta
+time 2027-01-01 21:00:00
+now 1798800000
+boot 1798799520
+ncpu 8
+uid 501
+self 9000
+home /Users/me
+interval 3
+speed 
+sched 
+load1 45.0
+load5 30.0
+load15 12.0
+front 700
+free_pct 60
+swap_mb 0
+disk_avail_gb 120
+disk_pct 60
+@ps1
+    1     0     0 Ss      0:00.00    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.00   200000        07:55 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  600     1     0 Ss      0:00.00   200000        07:50 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  610     1    89 S       0:00.00    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  611     1    89 S       0:00.00    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  612     1    89 S       0:00.00    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  620     1     0 Ss      0:00.00    60000        07:00 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XprotectService
+  700     1   501 S       0:00.00   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.00   400000        06:00 claude
+ 3002  3000   501 S+      0:00.00   400000        06:00 claude
+ 3003  3000   501 S+      0:00.00   400000        06:00 claude
+ 3004  3000   501 S+      0:00.00   400000        06:00 claude
+ 3005  3000   501 S+      0:00.00   400000        06:00 claude
+ 8000     1   501 S       0:00.00   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:00.00     1000        00:00 /bin/ps
+@ps2
+    1     0     0 Ss      0:00.01    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.75   200000        07:55 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  600     1     0 Ss      0:02.40   200000        07:50 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  610     1    89 S       0:00.60    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  611     1    89 S       0:00.60    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  612     1    89 S       0:00.60    40000        05:00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  620     1     0 Ss      0:01.05    60000        07:00 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XprotectService
+  700     1   501 S       0:00.24   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:01.20   400000        06:00 claude
+ 3002  3000   501 S+      0:01.20   400000        06:00 claude
+ 3003  3000   501 S+      0:01.20   400000        06:00 claude
+ 3004  3000   501 S+      0:01.20   400000        06:00 claude
+ 3005  3000   501 S+      0:01.20   400000        06:00 claude
+ 8000     1   501 S       0:00.03   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:01.50     1000        00:00 /bin/ps
+@args
+    1 /sbin/launchd
+  202 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  600 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  610 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared -s mdworker-bundle
+  611 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared -s mdworker-bundle
+  612 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared -s mdworker-bundle
+  620 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XprotectService
+  700 /Applications/makit.app/Contents/MacOS/makit
+ 3000 -zsh
+ 3001 claude -r 01111111-2222-3333-4444-555555555555
+ 3002 claude -r 11111111-2222-3333-4444-555555555555
+ 3003 claude -r 21111111-2222-3333-4444-555555555555
+ 3004 claude -r 31111111-2222-3333-4444-555555555555
+ 3005 claude -r 41111111-2222-3333-4444-555555555555
+ 8000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001 login -pf me
+ 8002 -zsh
+ 9000 /bin/bash /Users/me/bin/mactidy why
+ 9001 ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=
+@launchd
+@hal
+@cwd

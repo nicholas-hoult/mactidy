@@ -1,0 +1,13 @@
+mactidy why 2027-01-01 21:00:00 · 采样 3 秒 · 开机 27 小时 · CPU 按线程计（100% = 1 个线程）
+结论：CPU 排队 1.5 倍 —— 5 分钟负载 12.0，有效算力 8.0 核，当前忙碌 27%
+      主要原因：系统服务异常：coreaudiod、fileproviderd（合计 170%）
+      CPU 实际只忙 27%：排队多半是在等磁盘或内存换页
+[1] 严重 · 系统服务 · 70%  8.5 GB · coreaudiod（pid 236）
+    系统音频服务异常（已运行 9 天）；结束后系统会自动拉起，声音断一两秒；需要管理员授权。装了第三方虚拟声卡：BDByteCastVirtualSoundCard（com.bytedance.BDByteCastVirtualSoundCard）、BlackHole2ch（audio.existential.BlackHole2ch），是常见诱因，不用的话卸载对应软件
+ -  严重 · 内存 · 系统可用只剩 12%
+    系统在频繁压缩 / 换页；关掉占内存多的应用最有效
+[2] 注意 · 系统服务 · 100%  292 MB · fileproviderd（pid 410）
+    云盘同步卡住时会一直占 CPU；结束后 launchd 会自动拉起，同步中断一下
+ -  注意 · 内存 · 交换区已用 6.0 GB
+    之前内存吃紧过；被换出的应用切回来会卡一下，重启可清空
+处理：mactidy fix 1 2   （只动你选的编号；动手前再核对 pid、启动时间和程序路径）

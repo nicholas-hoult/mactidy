@@ -1,0 +1,89 @@
+@meta
+time 2027-01-01 21:00:00
+now 1798800000
+boot 1798700000
+ncpu 8
+uid 501
+self 9000
+home /Users/me
+interval 3
+speed 24
+sched 100
+load1 17.5
+load5 16.2
+load15 12.0
+front 700
+free_pct 60
+swap_mb 0
+disk_avail_gb 120
+disk_pct 60
+@ps1
+    1     0     0 Ss      0:00.00    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.00   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.00   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.00   500000  01-00:00:00 claude
+ 3002  3000   501 S+      0:00.00   450000     02:00:00 claude
+ 3100  3001   501 S       0:00.00     3000        13:00 /bin/zsh
+ 3101  3100   501 S       0:00.00    20000        12:30 /usr/bin/python3
+ 3200  3002   501 S       0:00.00     3000     01:36:00 /bin/zsh
+ 4100  3101   501 S       0:00.00    90000        12:00 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo
+ 4101  4100   501 R       0:00.00   700000        00:40 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/rustc
+ 4102  4100   501 R       0:00.00   500000        00:20 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/rustc
+ 4200  3200   501 S       0:00.00   300000     01:35:00 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
+ 4201  4200   501 S       0:00.00   800000     01:34:50 /Applications/Xcode.app/Contents/SharedFrameworks/SwiftBuild.framework/Versions/A/PlugIns/SWBBuildService.bundle/Contents/MacOS/SWBBuildService
+ 4202  4201   501 R       0:00.00   200000        00:05 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang
+ 8000     1   501 S       0:00.00   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:00.00     1000        00:00 /bin/ps
+@ps2
+    1     0     0 Ss      0:00.01    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.75   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.24   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.36   500000  01-00:00:00 claude
+ 3002  3000   501 S+      0:00.24   450000     02:00:00 claude
+ 3100  3001   501 S       0:00.00     3000        13:00 /bin/zsh
+ 3101  3100   501 S       0:00.00    20000        12:30 /usr/bin/python3
+ 3200  3002   501 S       0:00.00     3000     01:36:00 /bin/zsh
+ 4100  3101   501 S       0:00.06    90000        12:00 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo
+ 4101  4100   501 R       0:04.50   700000        00:40 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/rustc
+ 4102  4100   501 R       0:03.54   500000        00:20 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/rustc
+ 4200  3200   501 S       0:00.30   300000     01:35:00 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
+ 4201  4200   501 S       0:00.60   800000     01:34:50 /Applications/Xcode.app/Contents/SharedFrameworks/SwiftBuild.framework/Versions/A/PlugIns/SWBBuildService.bundle/Contents/MacOS/SWBBuildService
+ 4202  4201   501 R       0:02.70   200000        00:05 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang
+ 8000     1   501 S       0:00.03   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:01.50     1000        00:00 /bin/ps
+@args
+    1 /sbin/launchd
+  202 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  700 /Applications/makit.app/Contents/MacOS/makit
+ 3000 -zsh
+ 3001 claude -r 11111111-2222-3333-4444-555555555555
+ 3002 claude --resume aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+ 3100 /bin/zsh -c cargo test
+ 3101 python3 /Users/me/tools/slot.py run alpha -- cargo test
+ 3200 /bin/zsh -c xcodebuild -scheme Beta archive
+ 4100 cargo test
+ 4101 rustc --crate-name alpha_core --edition=2021 src/lib.rs
+ 4102 rustc --crate-name alpha_cli --edition=2021 src/main.rs
+ 4200 xcodebuild -scheme Beta archive
+ 4201 SWBBuildService
+ 4202 clang -c Sources/Beta/View.m
+ 8000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001 login -pf me
+ 8002 -zsh
+ 9000 /bin/bash /Users/me/bin/mactidy why
+ 9001 ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=
+@launchd
+@hal
+@cwd
+4100	/Users/me/proj/alpha
+3001	/Users/me/proj/alpha
+4200	/Users/me/proj/beta
+3002	/Users/me/proj/beta

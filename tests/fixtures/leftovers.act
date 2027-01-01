@@ -1,0 +1,5 @@
+1	term	17783	replay	/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent	-	网页进程 · com.apple.WebKit.WebContent
+2	term	5801	replay	/Users/me/proj/web/target/debug/web-server	-	开发版程序 · web-server
+3	term	5300	replay	/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)	-	孤儿进程 · Google Chrome Helper (Renderer)
+4	term	5600	replay	/usr/local/bin/node	-	遗留 · node
+5	term	5400	replay	/Users/me/proj/gamma/target/debug/gamma-app	-	开发版程序 · gamma-app

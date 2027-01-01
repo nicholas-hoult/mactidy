@@ -1,0 +1,2 @@
+1	tree	4100	replay	/Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo	-	编译 · cargo
+2	tree	4200	replay	/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild	-	编译 · xcodebuild

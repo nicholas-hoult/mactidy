@@ -1,0 +1,79 @@
+@meta
+time 2027-01-01 21:00:00
+now 1798800000
+boot 1798700000
+ncpu 8
+uid 501
+self 9000
+home /Users/me
+interval 3
+speed 
+sched 
+load1 9.0
+load5 8.5
+load15 8.0
+front 700
+free_pct 60
+swap_mb 0
+disk_avail_gb 120
+disk_pct 60
+@ps1
+    1     0     0 Ss      0:00.00    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.00   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.00   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.00   500000  01-00:00:00 claude
+ 6000     1   501 S       0:00.00   500000  02-00:00:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6001  6000   501 S       0:00.00  1200000  01-00:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6002  6000   501 S       0:00.00   900000  01-00:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6500     1   501 S       0:00.00   300000     10:30:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6501  6500   501 S       0:00.00   400000     10:29:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6502  6500   501 S       0:00.00   100000     10:29:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+ 6600  3001   501 S       0:00.00   250000        10:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6601  6600   501 S       0:00.00   200000        09:50 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 8000     1   501 S       0:00.00   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:00.00     1000        00:00 /bin/ps
+@ps2
+    1     0     0 Ss      0:00.01    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.75   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.24   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.36   500000  01-00:00:00 claude
+ 6000     1   501 S       0:00.30   500000  02-00:00:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6001  6000   501 S       0:00.45  1200000  01-00:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6002  6000   501 S       0:00.15   900000  01-00:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6500     1   501 S       0:00.45   300000     10:30:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6501  6500   501 S       0:00.60   400000     10:29:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 6502  6500   501 S       0:00.15   100000     10:29:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+ 6600  3001   501 S       0:00.90   250000        10:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6601  6600   501 S       0:00.75   200000        09:50 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 8000     1   501 S       0:00.03   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:01.50     1000        00:00 /bin/ps
+@args
+    1 /sbin/launchd
+  202 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  700 /Applications/makit.app/Contents/MacOS/makit
+ 3000 -zsh
+ 3001 claude -r 11111111-2222-3333-4444-555555555555
+ 6000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ 6001 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer
+ 6002 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer
+ 6500 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --remote-debugging-port=9371 --user-data-dir=/tmp/profile-a
+ 6501 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer --headless
+ 6502 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=gpu-process
+ 6600 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --remote-debugging-port=9400 --user-data-dir=/tmp/profile-b
+ 6601 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer
+ 8000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001 login -pf me
+ 8002 -zsh
+ 9000 /bin/bash /Users/me/bin/mactidy why
+ 9001 ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=
+@launchd
+@hal
+@cwd

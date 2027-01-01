@@ -1,0 +1,89 @@
+@meta
+time 2027-01-01 21:00:00
+now 1798800000
+boot 1798700000
+ncpu 8
+uid 501
+self 9000
+home /Users/me
+interval 3
+speed 
+sched 
+load1 10.0
+load5 9.5
+load15 8.0
+front 700
+free_pct 60
+swap_mb 0
+disk_avail_gb 120
+disk_pct 60
+@ps1
+    1     0     0 Ss      0:00.00    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.00   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.00   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.00   500000  01-00:00:00 claude
+ 5300     1   501 S       0:00.00   350000     03:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 5400  8002   501 S       0:00.00   600000     14:00:00 /Users/me/proj/gamma/target/debug/gamma-app
+ 5500     1   501 S       0:00.00   500000     20:00:00 /Users/me/proj/delta/.worktrees/.target/devfast/delta-native
+ 5501  5500   501 Ss      0:00.00     3000     19:00:00 /bin/zsh
+ 5502  5501   501 S+      0:00.00   400000     19:00:00 claude
+ 5600     1   501 S       0:00.00   250000  01-06:00:00 /usr/local/bin/node
+ 5700     1   501 S       0:00.00   300000  05-00:00:00 /usr/local/bin/node
+ 5800  8002   501 S       0:00.00    60000     20:00:00 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo
+ 5801  5800   501 S       0:00.00   300000     19:59:00 /Users/me/proj/web/target/debug/web-server
+ 8000     1   501 S       0:00.00   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:00.00     1000        00:00 /bin/ps
+17783     1   501 Ss      0:00.00   400000     05:10:00 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+17790     1   501 Ss      0:00.00   150000     05:10:00 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+@ps2
+    1     0     0 Ss      0:00.01    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.75   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.24   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.36   500000  01-00:00:00 claude
+ 5300     1   501 S       0:01.20   350000     03:00:00 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+ 5400  8002   501 S       0:00.09   600000     14:00:00 /Users/me/proj/gamma/target/debug/gamma-app
+ 5500     1   501 S       0:00.18   500000     20:00:00 /Users/me/proj/delta/.worktrees/.target/devfast/delta-native
+ 5501  5500   501 Ss      0:00.00     3000     19:00:00 /bin/zsh
+ 5502  5501   501 S+      0:00.30   400000     19:00:00 claude
+ 5600     1   501 S       0:00.24   250000  01-06:00:00 /usr/local/bin/node
+ 5700     1   501 S       0:00.30   300000  05-00:00:00 /usr/local/bin/node
+ 5800  8002   501 S       0:00.00    60000     20:00:00 /Users/me/.rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo
+ 5801  5800   501 S       0:01.80   300000     19:59:00 /Users/me/proj/web/target/debug/web-server
+ 8000     1   501 S       0:00.03   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:01.50     1000        00:00 /bin/ps
+17783     1   501 Ss      0:04.11   400000     05:10:00 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+17790     1   501 Ss      0:00.09   150000     05:10:00 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+@args
+    1 /sbin/launchd
+  202 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  700 /Applications/makit.app/Contents/MacOS/makit
+ 3000 -zsh
+ 3001 claude -r 11111111-2222-3333-4444-555555555555
+ 5300 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/140.0.7339.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer
+ 5400 ./target/debug/gamma-app
+ 5500 /Users/me/proj/delta/.worktrees/.target/devfast/delta-native
+ 5501 -zsh
+ 5502 claude -r 99999999-8888-7777-6666-555555555555
+ 5600 node /Users/me/proj/web/node_modules/.bin/vite
+ 5700 node /Users/me/services/api/server.js
+ 5800 cargo run --bin web-server
+ 5801 target/debug/web-server
+ 8000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001 login -pf me
+ 8002 -zsh
+ 9000 /bin/bash /Users/me/bin/mactidy why
+ 9001 ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=
+17783 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+17790 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+@launchd
+5700
+@hal
+@cwd

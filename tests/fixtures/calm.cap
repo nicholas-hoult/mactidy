@@ -1,0 +1,55 @@
+@meta
+time 2027-01-01 21:00:00
+now 1798800000
+boot 1798700000
+ncpu 8
+uid 501
+self 9000
+home /Users/me
+interval 3
+speed 
+sched 
+load1 1.2
+load5 1.5
+load15 1.4
+front 700
+free_pct 60
+swap_mb 0
+disk_avail_gb 120
+disk_pct 60
+@ps1
+    1     0     0 Ss      0:00.00    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.00   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.00   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.00   500000  01-00:00:00 claude
+ 8000     1   501 S       0:00.00   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:00.00     1000        00:00 /bin/ps
+@ps2
+    1     0     0 Ss      0:00.01    20000  01-03:46:40 /sbin/launchd
+  202     1    88 Ss      0:00.75   200000  01-03:46:40 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  700     1   501 S       0:00.24   600000  01-03:40:00 /Applications/makit.app/Contents/MacOS/makit
+ 3000   700   501 Ss      0:00.00     3000  01-00:00:00 /bin/zsh
+ 3001  3000   501 S+      0:00.36   500000  01-00:00:00 claude
+ 8000     1   501 S       0:00.03   150000  01-03:40:00 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001  8000     0 Ss      0:00.00     2000  01-00:00:00 /usr/bin/login
+ 8002  8001   501 S       0:00.00     3000  01-00:00:00 -zsh
+ 9000  8002   501 S+      0:00.00     3000        00:05 /bin/bash
+ 9001  9000   501 R+      0:01.50     1000        00:00 /bin/ps
+@args
+    1 /sbin/launchd
+  202 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon
+  700 /Applications/makit.app/Contents/MacOS/makit
+ 3000 -zsh
+ 3001 claude -r 11111111-2222-3333-4444-555555555555
+ 8000 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+ 8001 login -pf me
+ 8002 -zsh
+ 9000 /bin/bash /Users/me/bin/mactidy why
+ 9001 ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=
+@launchd
+@hal
+@cwd
