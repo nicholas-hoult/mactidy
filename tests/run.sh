@@ -17,7 +17,8 @@ KIDS=""
 cleanup() { [ -n "$KIDS" ] && kill -KILL $KIDS 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 export MACTIDY_STATE_DIR="$T/state" MACTIDY_TERM_WAIT=1 MACTIDY_SAMPLE_SECS=1
-export LC_ALL=C
+export MACTIDY_LOG_DIR="$T/logs"       # 默认没有历史，本机真实的采样日志不能混进回放结果
+export LC_ALL=C TZ=Asia/Shanghai       # 历史回看按本地时间显示钟点，测试固定时区
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); printf 'ok    %s\n' "$1"; }
@@ -129,7 +130,83 @@ check "fix：加 --kill 才强制结束" "! alive $p && grep -q '已强制结束
 $MT fix < /dev/null > "$T/o" 2>&1
 check "fix：不带编号、非交互时只列出不执行" "grep -q '非交互环境：只列出，不执行' '$T/o'" "$(tail -5 "$T/o")"
 
-# ---------------- 3. 体检本身还能跑 ----------------
+# ---------------- 3. 历史：回看、泄漏、why 里的最近 30 分钟 ----------------
+# tests/fixtures/history/20270101.tsv 是合成的采样日志（08:00–21:00，每分钟一次）：08:00 开机风暴、
+# 14:00 编译 + 降频、coreaudiod 全天从 50 MB 涨到 8.5 GB、15:00 起网页进程一直 120%；
+# 还有不该报的：涨得快但是编译器的 rustc、涨得快但只跑了 1 小时的 node、内存大但不涨的进程
+H=tests/fixtures/history
+hrun() { MACTIDY_LOG_DIR=$H MACTIDY_NOW=1798808400 $MT "$@"; }   # 现在 = 2027-01-01 21:00
+for spec in "at-1405:why --brief --at 14:05" "at-0805:why --brief --at 08:05" "ago-5m:why --brief --ago 5m" \
+            "leaks:leaks" "recent:why --brief --replay tests/fixtures/builds.cap"; do
+  name=${spec%%:*}; args=${spec#*:}
+  hrun $args > "$T/h-$name.out" 2>&1
+  [ "$UPDATE" = 1 ] && cp "$T/h-$name.out" "$H/$name.out"
+  check "历史 $name：输出一致" "diff -u '$H/$name.out' '$T/h-$name.out' > '$T/d' 2>&1" "$(cat "$T/d" 2>/dev/null)"
+done
+check "回看编译：主因、降频、采样器变慢都说到" "grep -q '主要原因：编译' '$T/h-at-1405.out' && grep -q '频率上限最低 24%' '$T/h-at-1405.out' && grep -q '2 次单次超过 1 秒' '$T/h-at-1405.out'"
+check "回看编译：内存按同一时刻合计（3.0 GB），不把先后跑的进程各自的峰值加在一起（约 7.3 GB）" "grep -q '内存合计最高 3.0 GB' '$T/h-at-1405.out'"
+check "回看开机：认出开机风暴和同时恢复的会话" "grep -q '开机风暴' '$T/h-at-0805.out' && grep -q '主要原因：AI 会话 ×5' '$T/h-at-0805.out'"
+sec() { awk -v s="$1" 'index($0, s) == 1 {on=1; next} /^[^ ]/ {on=0} on' "$T/h-leaks.out"; }
+check "泄漏：coreaudiod 内存一直涨" "sec '内存一直涨' | grep -q 'coreaudiod（pid 236）50 MB → 8.5 GB'"
+check "泄漏：普通应用慢慢涨（只靠斜率认出）" "sec '内存一直涨' | grep -q 'Slack Helper（pid 6100）300 MB → 3.0 GB，每小时 +2'"
+check "泄漏：网页进程 CPU 降不下来" "sec 'CPU 降不下来' | grep -q 'com.apple.WebKit.WebContent（pid 17783）平均 120%'"
+check "泄漏：编译类（哪怕跑了 11 小时、一直涨）不报" "! grep -Eq 'rustc|clang|SWBBuildService' '$T/h-leaks.out'"
+check "泄漏：只跑了 1 小时的、内存不涨的、只偶尔冲高的都不报" "! grep -Eq 'node|Chrome Helper|claude|ffmpeg' '$T/h-leaks.out'"
+check "why 带上最近 30 分钟" "grep -q '最近 30 分钟（采样 31 次）' '$T/h-recent.out'"
+MACTIDY_LOG_DIR="$T/none" $MT leaks > "$T/o" 2>&1
+check "没有历史时说清楚要先装采样器" "grep -q '先运行 mactidy monitor on' '$T/o'"
+MACTIDY_LOG_DIR="$T/none" $MT why --ago 5m > "$T/o" 2>&1
+check "没有历史时 --ago 也说清楚" "grep -q '先运行 mactidy monitor on' '$T/o'"
+hrun why --at 25:99 > "$T/o" 2>&1
+check "--at 时间写错给用法" "grep -q '用法' '$T/o'"
+
+# ---------------- 4. 采样器 ----------------
+# 用写好的 ps 输出和固定的「现在」，结果是确定的（真实 ps 受机器负载影响，忙的进程也可能只分到几个百分点）
+L="$T/slogs"; SS="$T/sstate"; NOW1=$(date +%s); NOW2=$((NOW1 + 60))
+srun() { MACTIDY_LOG_DIR=$L MACTIDY_STATE_DIR=$SS MACTIDY_SLOW_MS=${SLOW:-100000} MACTIDY_PS_FILE=${PSF:-} MACTIDY_NOW=${NOWX:-} $MT sample; }
+mcount() { cat "$L"/2*.tsv | grep -c '^M'; }
+prow() { awk -F'\t' -v p="$1" '$1=="P" && $3==p {print $6 "\t" $8 "\t" $9}' "$L"/2*.tsv | tail -1; }
+cat > "$T/ps1" <<'EOF'
+    1     0     0 Ss      0:10.00    20000  01-00:00:00 /sbin/launchd
+  500     1   501 R       0:10.00    10000        10:00 /Users/me/bin/busy-loop
+  600     1   501 S       0:05.00    10000        20:00 /usr/bin/old-job
+ 3001     1   501 S       0:00.00   900000     02:00:00 claude
+ 4100  3001   501 S       0:00.00    90000        01:00 /Users/me/.cargo/bin/cargo
+ 4101  4100   501 R       0:00.00   500000        00:50 /Users/me/.cargo/bin/rustc
+EOF
+cat > "$T/ps2" <<'EOF'
+    1     0     0 Ss      0:10.00    20000  01-00:01:00 /sbin/launchd
+  500     1   501 R       0:40.00    10000        11:00 /Users/me/bin/busy-loop
+  600     1   501 S       0:00.50    10000        00:30 /usr/bin/old-job
+  700     1   501 S       0:06.00    10000        00:20 /usr/bin/new-job
+ 3001     1   501 S       0:12.00   900000     02:01:00 claude
+ 4100  3001   501 S       0:00.00    90000        02:00 /Users/me/.cargo/bin/cargo
+ 4101  4100   501 R       0:45.00   700000        01:50 /Users/me/.cargo/bin/rustc
+EOF
+PSF="$T/ps1" NOWX=$NOW1 srun; PSF="$T/ps2" NOWX=$NOW2 srun
+f=$(ls "$L"/2*.tsv | tail -1)
+check "采样器：每次记一行机器状态，第一次没有上次可比、不记进程" "[ \$(mcount) -eq 2 ] && [ \$(awk -F'\t' '\$1==\"P\" && \$2==$NOW1' '$f' | wc -l) -eq 0 ]"
+check "采样器：区间 CPU = 累计 CPU 时间差 ÷ 间隔（60 秒里用了 30 秒 = 50%）" "[ \"\$(prow 500)\" = \"\$(printf '50.0\t-\tbusy-loop')\" ]" "$(prow 500)"
+check "采样器：两次之间新起的进程按它自己的累计时间算" "[ \"\$(prow 700 | cut -f1)\" = 10.0 ]" "$(prow 700)"
+check "采样器：pid 被复用时当成新进程，不拿旧进程的时间相减" "[ \"\$(prow 600 | cut -f1)\" = 0.8 ]" "$(prow 600)"
+check "采样器：粗分类（AI 会话、编译）" "[ \"\$(prow 3001 | cut -f2)\" = E ] && [ \"\$(prow 4101 | cut -f2)\" = A ] && [ \"\$(prow 4101 | cut -f1)\" = 75.0 ]"
+check "采样器：日志权限 0600" "[ \$(stat -f %Lp '$f') = 600 ]"
+check "采样器：只记短名，不记路径和命令行" "! awk -F'\t' '\$1==\"P\" && \$9 ~ /\//' '$f' | grep -q ."
+check "采样器：记下单次耗时" "grep -Eq '^[0-9]+$' '$SS/sampler/last_ms'"
+n0=$(mcount); SLOW=0 PSF="$T/ps2" srun; n1=$(mcount); PSF="$T/ps2" srun; n2=$(mcount); PSF="$T/ps2" srun; n3=$(mcount)
+check "采样器：超过 1 秒写一条告警，并跳过下一次" "grep -q '^W' '$f' && [ $n1 = $((n0 + 1)) ] && [ $n2 = $n1 ] && [ $n3 = $((n1 + 1)) ]" "M 行数：$n0 $n1 $n2 $n3"
+awk -F'\t' -v OFS='\t' 'NR==1 {$3 = 1} {print}' "$SS/sampler/last.tsv" > "$T/l" && mv "$T/l" "$SS/sampler/last.tsv"
+PSF="$T/ps2" srun
+check "采样器：开机时间变了记一条开机事件" "grep -q '^B' '$f'"
+touch -t 202612200000 "$L/20261220.tsv"
+PSF="$T/ps2" srun
+check "采样器：超过 7 天的日志删掉" "[ ! -e '$L/20261220.tsv' ]"
+rm -rf "$L" "$SS"; srun; sleep 2; srun      # 同一秒里跑两次间隔是 0，不记进程
+check "采样器：真实 ps 也能跑通" "[ \$(mcount) -eq 2 ] && grep -q '^P' \"\$(ls '$L'/2*.tsv | tail -1)\""
+$MT monitor plist > "$T/p.plist"
+check "monitor：plist 合法，每 60 秒、后台优先级、跑 sample" "plutil -lint -s '$T/p.plist' && [ \"\$(plutil -extract StartInterval raw '$T/p.plist')\" = 60 ] && [ \"\$(plutil -extract ProcessType raw '$T/p.plist')\" = Background ] && [ \"\$(plutil -extract ProgramArguments.2 raw '$T/p.plist')\" = sample ] && plutil -extract ProgramArguments.1 raw '$T/p.plist' | grep -q '^/'"
+
+# ---------------- 5. 体检本身还能跑 ----------------
 $MT -n 3 > "$T/o" 2>&1
 check "体检：能跑完，CPU 段用区间采样" "grep -q '按 1 秒内的 CPU 时间算' '$T/o' && grep -q '== 诊断与建议 ==' '$T/o'" "$(tail -5 "$T/o")"
 

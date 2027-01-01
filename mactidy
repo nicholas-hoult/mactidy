@@ -5,12 +5,15 @@
 #       mactidy -n 数量            应用排行显示条数（默认 10）
 #       mactidy why [--brief]      现在为什么卡：瓶颈、谁在占、属于哪一类、怎么处理（--brief 不带颜色、20 行内）
 #       mactidy fix [编号…] [--kill]  执行 why 给出的编号；动手前核对 pid、启动时间和程序路径，结束后复查
+#       mactidy why --ago 20m | --at 14:05  回看那时为什么卡（要先装采样器）
+#       mactidy leaks [-h 小时]    从历史里找内存一直涨、CPU 降不下来的进程（默认最近 24 小时）
+#       mactidy monitor on|off|status  装 / 卸 / 查看每分钟一次的后台采样器（日志留 7 天）
 #       mactidy startup            列出启动项（登录项 / 后台代理 / 系统守护进程）
 #       mactidy startup off|on 标签  关闭 / 恢复某个启动项（launchctl disable，可随时 on 恢复）
 #       mactidy apps [-d 天数]     列出应用的上次使用时间，标出超过 N 天（默认 90）没用的
 #       mactidy jobs               列出后台定时任务：触发规则 / 状态 / 崩溃循环 / 日志新旧
 #       mactidy uninstall 应用名   卸载应用：列出 .app 和 ~/Library 残留，确认后移到废纸篓
-# 体检和 why 只读；fix 只动你选的编号；startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
+# 体检、why、leaks 只读；fix 只动你选的编号；monitor on、startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
 
 # 统一用 C 区域：中文应用名和 \036 分隔符在 UTF-8 区域下会让 tr/sort 报 Illegal byte sequence
 export LC_ALL=C
@@ -25,8 +28,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -w) WATCH=1; case "$2" in ''|-*) ;; *) INTERVAL="$2"; shift ;; esac ;;
     -n) TOP_N="$2"; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    startup|apps|uninstall|jobs|why|fix) SUBCMD="$1"; shift; break ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    startup|apps|uninstall|jobs|why|fix|sample|leaks|monitor) SUBCMD="$1"; shift; break ;;
   esac
   shift
 done
@@ -697,28 +700,33 @@ mk_tmp() {
   trap 'rm -rf "$TMPD"' EXIT
 }
 
-ps_snap() { LC_ALL=$PS_LOCALE ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=; }
+# MACTIDY_PS_FILE：测试用，拿一份写好的 ps 输出代替真实的
+ps_snap() { if [ -n "$MACTIDY_PS_FILE" ]; then cat "$MACTIDY_PS_FILE"; else LC_ALL=$PS_LOCALE ps -axo pid=,ppid=,uid=,state=,time=,rss=,etime=,comm=; fi; }
 
 # capture 秒数 full|cpu|now
 #   full：why 用，两次快照 + 命令行 + launchd 托管的 pid + 第三方声卡
 #   cpu ：体检用，只要两次快照
 #   now ：fix 用，不等待，只要当前快照和命令行（查保护名单、子进程）
-capture() {
-  local secs=$1 what=$2 therm d id
-  therm=$(pmset -g therm 2>/dev/null)
-  printf '@meta\n'
-  printf 'time %s\nnow %s\n' "$(date '+%F %T')" "$(date +%s)"
-  printf 'boot %s\n' "$(sysctl -n kern.boottime | awk -F'[ ,]+' '{print $4}')"
-  printf 'ncpu %s\nuid %s\nself %s\nhome %s\ninterval %s\n' "$(sysctl -n hw.ncpu)" "$(id -u)" "$$" "$HOME" "$secs"
-  printf '%s\n' "$therm" | awk -F'= *' '/CPU_Speed_Limit/{s=$2+0} /CPU_Scheduler_Limit/{c=$2+0} END{print "speed " s; print "sched " c}'
+# 机器状态（why 和采样器共用）：machine_meta [full]，full 时多带内存和磁盘
+machine_meta() {
+  printf 'now %s\n' "$(now_s)"
+  printf 'boot %s\nncpu %s\n' "$(sysctl -n kern.boottime | awk -F'[ ,]+' '{print $4}')" "$(sysctl -n hw.ncpu)"
+  pmset -g therm 2>/dev/null | awk -F'= *' '/CPU_Speed_Limit/{s=$2+0} /CPU_Scheduler_Limit/{c=$2+0} END{print "speed " s; print "sched " c}'
   sysctl -n vm.loadavg | awk '{print "load1 " $2; print "load5 " $3; print "load15 " $4}'
+  [ "$1" = full ] || return 0
+  printf 'free_pct %s\n' "$(memory_pressure -Q 2>/dev/null | awk -F': *' '/free percentage/{gsub("%","",$2); print $2+0}')"
+  sysctl -n vm.swapusage | awk '{gsub("M","",$6); printf "swap_mb %d\n", $6}'
+  df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2 && $2>0 {printf "disk_avail_gb %d\ndisk_pct %d\n", $4/1048576, 100-$4*100/$2}'
+}
+
+capture() {
+  local secs=$1 what=$2 d id
+  printf '@meta\n'
+  printf 'time %s\n' "$(date '+%F %T')"
+  printf 'uid %s\nself %s\nhome %s\ninterval %s\n' "$(id -u)" "$$" "$HOME" "$secs"
+  if [ "$what" = full ]; then machine_meta full; else machine_meta; fi
   if [ "$what" != cpu ]; then
     printf 'front %s\n' "$(lsappinfo info -only pid "$(lsappinfo front 2>/dev/null)" 2>/dev/null | tr -cd '0-9')"
-  fi
-  if [ "$what" = full ]; then
-    printf 'free_pct %s\n' "$(memory_pressure -Q 2>/dev/null | awk -F': *' '/free percentage/{gsub("%","",$2); print $2+0}')"
-    sysctl -n vm.swapusage | awk '{gsub("M","",$6); printf "swap_mb %d\n", $6}'
-    df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2 && $2>0 {printf "disk_avail_gb %d\ndisk_pct %d\n", $4/1048576, 100-$4*100/$2}'
   fi
   if [ "$what" != now ]; then printf '@ps1\n'; ps_snap; sleep "$secs"; fi
   printf '@ps2\n'; ps_snap
@@ -761,6 +769,18 @@ function esec(e,   d, i, a, n) {
   if (n == 2) return d * 86400 + a[1] * 60 + a[2]
   return d * 86400 + a[1]
 }
+function parse_ps(which,   f, n, c, p) {
+  n = split($0, f, " ")
+  if (n < 8) return
+  p = f[1] + 0
+  if (which == "ps1") { T1[p] = tsec(f[5]); return }
+  c = $0
+  sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +/, "", c)
+  NP++; PIDS[NP] = p
+  T2[p] = tsec(f[5]); PP[p] = f[2] + 0; UIDOF[p] = f[3] + 0; STATE[p] = f[4]
+  RSS[p] = f[6] + 0; AGE[p] = esec(f[7]); COMM[p] = c
+}
+
 # ---------- 小工具 ----------
 function base(s,   n, a) { n = split(s, a, "/"); return a[n] }
 # 最外层 .app 的路径（Helper 嵌在主程序的 .app 里，取第一个 .app/ 就是主程序）
@@ -790,18 +810,6 @@ AWK
 )
 
 AWK_WHY=$(cat <<'AWK'
-function parse_ps(which,   f, n, c, p) {
-  n = split($0, f, " ")
-  if (n < 8) return
-  p = f[1] + 0
-  if (which == "ps1") { T1[p] = tsec(f[5]); return }
-  c = $0
-  sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[^ ]+ +[0-9]+ +[^ ]+ +/, "", c)
-  NP++; PIDS[NP] = p
-  T2[p] = tsec(f[5]); PP[p] = f[2] + 0; UIDOF[p] = f[3] + 0; STATE[p] = f[4]
-  RSS[p] = f[6] + 0; AGE[p] = esec(f[7]); COMM[p] = c
-}
-
 function who(p) { return NAME[p] "（pid " p "）" }
 function mark_up(p, why,   q, s) {
   q = PP[p]; s = 0
@@ -1124,13 +1132,14 @@ END {
     else printf "%s没有单一主因：占用分散在很多进程上\n", pad
     if (BUSYP < 50) printf "%sCPU 实际只忙 %d%%：排队多半是在等磁盘或内存换页\n", pad, BUSYP + 0.5
     if (SPEED < 60 && SCHED >= 60) printf "%s降频放大了问题：满频时同样的负载只排队 %.1f 倍\n", pad, L5 / NCPU
-  } else if (!sev) printf "%s现在不卡。如果刚才卡过，现场已经过去了\n", pad
+  } else if (!sev) printf "%s现在不卡。如果刚才卡过，现场已经过去了%s\n", pad, (HIST == "" ? "" : "（回看：mactidy why --ago 10m）")
+  if (HIST != "") printf "%s%s\n", pad, HIST
 
   if (!BRIEF) printf "\n"
   num = 0; shown = 0; more = 0; fixl = ""; allf = ""
   for (i = 1; i <= NI; i++) {
     k = ORD[i]
-    if (BRIEF && shown >= 7) { more++; continue }
+    if (BRIEF && shown >= 6) { more++; continue }
     shown++
     lvw = (I_LV[k] == 1) ? CR "严重" CN : ((I_LV[k] == 2) ? CY "注意" CN : CD "提示" CN)
     if (I_KIND[k] != "") {
@@ -1151,10 +1160,10 @@ AWK
 AWK_WHY="$AWK_LIB
 $AWK_WHY"
 
-analyze() {  # analyze 现场文件 brief(0/1) 动作文件
+analyze() {  # analyze 现场文件 brief(0/1) 动作文件 [最近 30 分钟那一行]
   local r=$R y=$Y g=$G b=$B d=$D n=$N
   [ "$2" = 1 ] && { r=; y=; g=; b=; d=; n=; }
-  awk -v MODE=report -v BRIEF="$2" -v ACT="$3" -v CR="$r" -v CY="$y" -v CG="$g" -v CB="$b" -v CD="$d" -v CN="$n" "$AWK_WHY" "$1"
+  awk -v MODE=report -v BRIEF="$2" -v ACT="$3" -v HIST="$4" -v CR="$r" -v CY="$y" -v CG="$g" -v CB="$b" -v CD="$d" -v CN="$n" "$AWK_WHY" "$1"
 }
 
 # 动作文件 → 状态文件：补上每个 pid 的启动时间，fix 靠它认出「还是不是原来那个进程」
@@ -1175,18 +1184,21 @@ save_state() {
 }
 
 cmd_why() {
-  local brief=0 replay="" keep=""
+  local brief=0 replay="" keep="" ago="" at=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --brief) brief=1 ;;
+      --ago) ago=$2; shift ;;
+      --at) at=$2; shift ;;
       --replay) replay=$2; shift ;;   # 测试用：读一份现场文件，不碰真实系统
       --save) keep=$2; shift ;;       # 把这次的现场存下来（含完整命令行，做测试用例前要先脱敏）
-      *) echo "用法：mactidy why [--brief]"; return 1 ;;
+      *) echo "用法：mactidy why [--brief] [--ago 20m | --at 14:05]"; return 1 ;;
     esac
     shift
   done
+  if [ -n "$ago$at" ]; then why_history "$ago" "$at" "$brief"; return $?; fi
   mk_tmp || return 1
-  local cap="$TMPD/why.cap" act="$TMPD/why.act"
+  local cap="$TMPD/why.cap" act="$TMPD/why.act" now recent
   if [ -n "$replay" ]; then
     cp "$replay" "$cap" || return 1
   else
@@ -1194,7 +1206,10 @@ cmd_why() {
     add_cwd "$cap"
   fi
   [ -n "$keep" ] && (umask 077; cp "$cap" "$keep")
-  analyze "$cap" "$brief" "$act" || return 1
+  # 有采样器的历史就带上最近 30 分钟
+  now=$(awk '$1=="now"{print $2; exit}' "$cap")
+  [ -n "$now" ] && recent=$(hist recent $(( now - 1800 )) "$now" 2>/dev/null)
+  analyze "$cap" "$brief" "$act" "$recent" || return 1
   if [ -n "$replay" ]; then save_state "$act" 0; else save_state "$act" 1; fi
 }
 
@@ -1305,6 +1320,387 @@ cmd_fix() {
   return $rc
 }
 
+# ======================= 采样器与历史：回答「刚才为什么卡」「有没有泄漏」 =======================
+# launchd 每 60 秒跑一次 mactidy sample：记一行机器状态，加上 CPU 前 10、内存前 10 和基线系统服务。
+# 只记进程短名，不记命令行（可能带 token）；日志只在本机，权限 0600，保留 7 天。
+# 日志每行一条记录，TAB 分隔：
+#   M 时间 负载1 负载5 负载15 频率上限 调度上限 内存可用% 交换MB 系统盘剩余GB 开机时间 线程数 距上次秒数
+#   P 时间 pid ppid 启动时间 CPU% 内存KB 类别(A 编译 / E AI 会话 / C 系统服务 / -) 短名
+#   B 时间 开机时间        开机后第一次采样（识别开机风暴）
+#   W 时间 slow 毫秒       单次采样超过 1 秒（下一次会跳过）
+
+LOG_DIR=${MACTIDY_LOG_DIR:-$HOME/Library/Logs/mactidy}
+SAMPLER_LABEL=local.mactidy.sampler
+SAMPLER_PLIST=$HOME/Library/LaunchAgents/$SAMPLER_LABEL.plist
+SLOW_MS=${MACTIDY_SLOW_MS:-1000}
+KEEP_DAYS=7
+
+now_s() { printf '%s' "${MACTIDY_NOW:-$(date +%s)}"; }   # MACTIDY_NOW：测试用，固定「现在」
+tz_off() { date +%z | awk '{v = substr($0,2,2) * 3600 + substr($0,4,2) * 60; print (substr($0,1,1) == "-") ? -v : v}'; }
+
+AWK_SAMPLE=$(cat <<'AWK'
+# 粗分类：只有短名和父子关系（采样时不取命令行，省一次 ps）
+function cls(p,   q, s) {
+  if (is_ai_name(NAME[p])) return "E"
+  q = p; s = 0
+  while (q > 1 && s++ < 64) {
+    if (q != p && is_ai_name(NAME[q])) break
+    if ((NAME[q] in BUILD) || NAME[q] ~ /^(build[-_]script[-_]|cargo-)/) return "A"
+    q = PP[q]
+  }
+  return is_service(NAME[p]) ? "C" : "-"
+}
+BEGIN { sec = "" }
+/^@/ { sec = substr($0, 2); next }
+sec == "meta" { v = $0; sub(/^[^ ]+ ?/, "", v); M[$1] = v; next }
+sec == "last" { if ($1 == "#") { LNOW = $2; LBOOT = $3 } else { LS[$1] = $2; LT[$1] = $3 }; next }
+sec == "ps"   { parse_ps("ps2"); next }
+END {
+  init_lists()
+  now = M["now"] + 0; boot = M["boot"]
+  speed = (M["speed"] == "") ? 100 : M["speed"]; sched = (M["sched"] == "") ? 100 : M["sched"]
+  iv = (LNOW != "") ? now - LNOW : 0
+  ok = (iv > 0 && iv <= 600 && LBOOT == boot)
+  printf "#\t%d\t%s\n", now, boot > LAST
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; ST_[p] = now - AGE[p]; NAME[p] = base(COMM[p])
+    printf "%d\t%d\t%.2f\n", p, ST_[p], T2[p] > LAST
+  }
+  # 开机后第一次采样：上次记的开机时间不一样就是重启过；刚装好（没有上次）时只在开机 1 小时内记
+  if ((LBOOT != "" && LBOOT != boot) || (LBOOT == "" && now - boot < 3600)) printf "B\t%d\t%s\n", now, boot >> LOG
+  row = now "\t" M["load1"] "\t" M["load5"] "\t" M["load15"] "\t" speed "\t" sched "\t" M["free_pct"] "\t" M["swap_mb"]
+  row = row "\t" M["disk_avail_gb"] "\t" boot "\t" M["ncpu"] "\t" (ok ? iv : 0)
+  printf "M\t%s\n", row >> LOG
+  if (!ok) exit
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]
+    if ((p in LS) && ST_[p] - LS[p] <= 3 && LS[p] - ST_[p] <= 3) d = T2[p] - LT[p]
+    else if (ST_[p] >= LNOW - 2) d = T2[p]      # 两次采样之间新起的进程
+    else d = -1                                  # 对不上（pid 被复用等），这次不算
+    CPU[p] = (d < 0) ? -1 : d / iv * 100
+  }
+  for (r = 1; r <= 10; r++) {
+    b = 0
+    for (i = 1; i <= NP; i++) { p = PIDS[i]; if (!(p in PICKC) && CPU[p] > 0 && (!b || CPU[p] > CPU[b])) b = p }
+    if (!b) break
+    PICKC[b] = 1
+  }
+  for (r = 1; r <= 10; r++) {
+    b = 0
+    for (i = 1; i <= NP; i++) { p = PIDS[i]; if (!(p in PICKM) && (!b || RSS[p] > RSS[b])) b = p }
+    if (b) PICKM[b] = 1
+  }
+  for (i = 1; i <= NP; i++) {
+    p = PIDS[i]; n = NAME[p]
+    if (!((p in PICKC) || (p in PICKM) || (is_service(n) && (n !~ /^mdworker/ || CPU[p] >= 1)))) continue
+    printf "P\t%d\t%d\t%d\t%d\t%.1f\t%d\t%s\t%s\n", now, p, PP[p], ST_[p], (CPU[p] < 0 ? 0 : CPU[p]), RSS[p], cls(p), n >> LOG
+  }
+}
+AWK
+)
+
+sample_once() {
+  local sdir=$1
+  { printf '@meta\n'; machine_meta full
+    printf '@last\n'; cat "$sdir/last.tsv" 2>/dev/null
+    printf '@ps\n'; ps_snap
+  } > "$sdir/cur.cap"
+  awk -v LAST="$sdir/last.new" -v LOG="$LOG_DIR/$(date -r "$(now_s)" +%Y%m%d).tsv" "$AWK_LIB
+$AWK_SAMPLE" "$sdir/cur.cap" && mv "$sdir/last.new" "$sdir/last.tsv"
+}
+
+cmd_sample() {
+  local sdir="$STATE_DIR/sampler" t ms TIMEFORMAT=%3R
+  umask 077
+  mkdir -p "$LOG_DIR" "$sdir" || return 1
+  if [ -f "$sdir/skip" ]; then rm -f "$sdir/skip"; return 0; fi   # 上一次太慢：这次让机器喘口气
+  t=$( { time sample_once "$sdir" 2>/dev/null; } 2>&1 )
+  ms=$(awk -v t="$t" 'BEGIN{printf "%d", t * 1000}')
+  printf '%s\n' "$ms" > "$sdir/last_ms"
+  if [ "$ms" -gt "$SLOW_MS" ]; then
+    printf 'W\t%s\tslow\t%s\n' "$(now_s)" "$ms" >> "$LOG_DIR/$(date -r "$(now_s)" +%Y%m%d).tsv"
+    : > "$sdir/skip"
+  fi
+  find "$LOG_DIR" -name '20*.tsv' -mtime +"$KEEP_DAYS" -delete 2>/dev/null
+  return 0
+}
+
+AWK_HIST=$(cat <<'AWK'
+function hm(t,   x) { x = (t + TZOFF) % 86400; if (x < 0) x += 86400; return sprintf("%02d:%02d", int(x / 3600), int((x % 3600) / 60)) }
+function ago(t,   s) { s = NOW - t; return (s < 90) ? "刚刚" : dur(s) "前" }
+# pid + 启动时间 = 进程身份；启动时间是「采样时刻 − 已运行时长」，有 ±2 秒抖动
+function key(p, st) {
+  if ((p in KS) && st - KS[p] <= 5 && KS[p] - st <= 5) return p ":" KS[p]
+  KS[p] = st; return p ":" st
+}
+function catname(c) { return (c == "A") ? "编译" : ((c == "E") ? "AI 会话" : ((c == "C") ? "系统服务" : "其他")) }
+function action(k,   n) {
+  n = KNAME[k]
+  if (n == "coreaudiod") return "mactidy why 会列出它，再用 mactidy fix <编号> 重启（弹系统授权框，声音断一两秒）"
+  if (KCLS[k] == "C") return "系统服务；持续几小时的话重启电脑"
+  if (KCLS[k] == "E") return "AI 会话：这个会话用完就关掉，需要时再开"
+  return "还在用就正常退出再打开；要结束的话先跑 mactidy why，按编号处理"
+}
+$1 == "M" {
+  t = $2 + 0; if (t < W0 || t > W1) next
+  NS++; MT[NS] = t
+  if (!FIRST || t < FIRST) FIRST = t
+  if (t > LASTT) LASTT = t
+  l5 = $4 + 0; sp = ($6 == "") ? 100 : $6 + 0; sc = ($7 == "") ? 100 : $7 + 0
+  if (NS == 1 || l5 > PK_L5) { PK_L5 = l5; PK_S = $4; PK_T = t; PK_SP = sp; PK_SC = sc; PK_N = $12 + 0 }
+  if (NS == 1 || sp < MIN_SP) MIN_SP = sp
+  if ($8 != "" && (MIN_FREE == "" || $8 + 0 < MIN_FREE)) MIN_FREE = $8 + 0
+  BOOT = $11 + 0
+  next
+}
+$1 == "W" { t = $2 + 0; if (t >= W0 && t <= W1) NW++; next }
+$1 == "P" {
+  t = $2 + 0; k = key($3 + 0, $5 + 0)
+  if (t < W0 || t > W1) next
+  if (!(k in KN)) { NK++; K[NK] = k; KPID[k] = $3; KNAME[k] = $9; KCLS[k] = $8; KT0[k] = t; KR0[k] = $7 + 0 }
+  c = $6 + 0; r = $7 + 0
+  KN[k]++; KC[k] += c; if (c > KMC[k]) KMC[k] = c; if (r > KMR[k]) KMR[k] = r
+  KT1[k] = t; KR1[k] = r
+  x = (t - W0) / 3600; y = r / 1024                # 最小二乘：小时、MB
+  SX[k] += x; SY[k] += y; SXX[k] += x * x; SXY[k] += x * y
+  CS[$8] += c; CMS[t, $8] += r                    # 每次采样各类的内存合计，取峰值
+  next
+}
+function sort_by(arr, n, val,   i, j, v) {      # 按 val[] 降序排 arr[1..n]
+  for (i = 2; i <= n; i++) { v = arr[i]; j = i - 1; while (j >= 1 && val[arr[j]] < val[v]) { arr[j + 1] = arr[j]; j-- }; arr[j + 1] = v }
+}
+function leaks(   i, k, n, span, den, nm, nc, j, cnt, alive, l, first) {
+  if (NS == 0) { print "没有历史数据：先运行 mactidy monitor on，采样几个小时后再看"; return }
+  printf "%smactidy leaks%s  最近 %s 小时 · 采样 %d 次（最早 %s）\n\n", CB, CN, HOURS, NS, ago(FIRST)
+  for (i = 1; i <= NK; i++) {
+    k = K[i]; n = KN[k]; span = KT1[k] - KT0[k]
+    if (KCLS[k] == "A") continue                  # 编译器本来就是涨一阵、跑满一阵，不算
+    den = n * SXX[k] - SX[k] * SX[k]
+    SLOPE[k] = (n >= 3 && den > 0) ? (n * SXY[k] - SX[k] * SY[k]) / den : 0
+    if ((n >= 10 && span >= 10800 && SLOPE[k] >= 200 && KR1[k] - KR0[k] >= 524288) || (KNAME[k] == "coreaudiod" && KMR[k] > 1048576)) { nm++; MK[nm] = k }
+    AVGP[k] = KC[k] / n
+    if (span >= 1800 && AVGP[k] >= 50) {
+      cnt = 0; for (j = 1; j <= NS; j++) if (MT[j] >= KT0[k] && MT[j] <= KT1[k]) cnt++
+      if (cnt > 0 && n / cnt >= 0.8) { nc++; CK[nc] = k }
+    }
+  }
+  sort_by(MK, nm, SLOPE); sort_by(CK, nc, AVGP)
+  if (nm) {
+    print "内存一直涨（每小时涨 200 MB 以上、持续 3 小时以上，或者超过系统服务的上限）："
+    for (i = 1; i <= nm; i++) {
+      k = MK[i]; alive = (KT1[k] >= LASTT - 90)
+      printf " - %s（pid %s）%s → %s，每小时 %+d MB，持续 %s · %s · %s\n", KNAME[k], KPID[k], mem(KR0[k]), mem(KR1[k]), SLOPE[k], dur(KT1[k] - KT0[k]), catname(KCLS[k]), alive ? "还在跑" : "已经退出"
+      if (alive) printf "   %s处理：%s%s\n", CD, action(k), CN
+    }
+  }
+  if (nc) {
+    printf "%sCPU 降不下来（平均 50%% 以上、持续 30 分钟以上，编译不算）：\n", nm ? "\n" : ""
+    for (i = 1; i <= nc; i++) {
+      k = CK[i]; alive = (KT1[k] >= LASTT - 90)
+      printf " - %s（pid %s）平均 %s，最高 %s，持续 %s · %s · %s\n", KNAME[k], KPID[k], pc(AVGP[k]), pc(KMC[k]), dur(KT1[k] - KT0[k]), catname(KCLS[k]), alive ? "还在跑" : "已经退出"
+      if (alive) printf "   %s处理：%s%s\n", CD, action(k), CN
+    }
+  }
+  if (!nm && !nc) printf "最近 %s 小时没有发现内存一直涨、CPU 降不下来的进程（编译器不算）\n", HOURS
+}
+END {
+  if (MODE == "leaks") { leaks(); exit }
+  if (NS == 0) { if (MODE == "window") printf "那段时间（%s–%s）没有采样数据：采样器那时没在跑。mactidy monitor status 看看\n", hm(W0), hm(W1); exit 1 }
+  EFF = PK_N * PK_SP / 100 * PK_SC / 100; if (EFF < 0.1) EFF = 0.1; Q = PK_L5 / EFF
+  for (i = 1; i <= NK; i++) { k = K[i]; AVG[k] = KC[k] / NS; ORD[i] = k }   # 没进前 10 的那几次按 0 算
+  sort_by(ORD, NK, AVG)
+  if (MODE == "recent") {
+    line = "最近 30 分钟（采样 " NS " 次）：5 分钟负载最高 " PK_S "（" hm(PK_T) "）"
+    if (MIN_SP < 100) line = line "，频率上限最低 " MIN_SP "%"
+    top = ""; n = 0
+    for (i = 1; i <= NK && n < 3; i++) { k = ORD[i]; if (AVG[k] < 5) break; top = top (n ? "、" : "") KNAME[k] " " pc(AVG[k]); n++ }
+    if (top != "") line = line "；平均最忙：" top
+    print line
+    exit
+  }
+
+  # ---------- 回看一段时间 ----------
+  if (BRIEF) printf "mactidy why 回看 %s–%s（%s）· 历史采样 %d 次\n", hm(W0), hm(W1), ago(W1), NS
+  else printf "%smactidy why%s  回看 %s–%s（%s）· 历史采样 %d 次\n\n", CB, CN, hm(W0), hm(W1), ago(W1), NS
+  qs = sprintf("%.1f", Q)
+  if (Q >= 2) head = CR "CPU 排队 " qs " 倍" CN
+  else if (Q >= 1) head = CY "CPU 排队 " qs " 倍" CN
+  else head = CG "CPU 不排队" CN "（" qs " 倍）"
+  effs = sprintf("%.1f 核", EFF)
+  if (PK_SP < 100 || PK_SC < 100) effs = effs "（" PK_N " 线程 × 频率上限 " PK_SP "%" (PK_SC < 100 ? " × 调度上限 " PK_SC "%" : "") "）"
+  printf "结论：那时 %s —— 5 分钟负载最高 %s（%s），有效算力 %s\n", head, PK_S, hm(PK_T), effs
+
+  # 编译和 AI 会话各合成一条（编译器进程一个个都很短，单列没意义）
+  for (i = 1; i <= NK; i++) {
+    k = ORD[i]; c = KCLS[k]
+    if (c == "A") { AN[KNAME[k]]++; if (AN[KNAME[k]] == 1) ANAMES[++NAN] = KNAME[k] }
+    if (c == "E" && AVG[k] >= 1) NE++
+  }
+  for (j = 1; j <= NS; j++) { if (CMS[MT[j], "A"] > AMR) AMR = CMS[MT[j], "A"]; if (CMS[MT[j], "E"] > EMR) EMR = CMS[MT[j], "E"] }
+  pad = "      "; bv = 0; bt = ""
+  if (CS["A"] / NS > bv) { bv = CS["A"] / NS; bt = "编译（平均合计 " pc(bv) "）" }
+  if (CS["E"] / NS > bv) { bv = CS["E"] / NS; bt = "AI 会话 ×" NE "（平均合计 " pc(bv) "）" }
+  if (CS["C"] / NS > bv) { bv = CS["C"] / NS; bt = "系统服务（平均合计 " pc(bv) "）" }
+  for (i = 1; i <= NK; i++) { k = ORD[i]; if (KCLS[k] == "-") { if (AVG[k] > bv) { bv = AVG[k]; bt = KNAME[k] "（平均 " pc(bv) "）" }; break } }
+  if (Q >= 1) printf "%s主要原因：%s\n", pad, (bv >= 20) ? bt : "没有单一主因，占用分散"
+  if (MIN_SP < 60) printf "%s降频：这段时间频率上限最低 %d%%，算力打了折\n", pad, MIN_SP
+  if (MIN_FREE != "" && MIN_FREE < 15) printf "%s内存：系统可用最低 %d%%\n", pad, MIN_FREE
+  if (BOOT > 0 && W1 >= BOOT && W0 - BOOT < 900) printf "%s刚开机 %s：开机风暴（重建索引、恢复应用和会话挤在一起），通常 10–20 分钟后回落\n", pad, dur(W0 > BOOT ? W0 - BOOT : 0)
+  if (NW) printf "%s这段时间采样器有 %d 次单次超过 1 秒：机器当时确实很卡\n", pad, NW
+
+  if (!BRIEF) printf "\n"
+  shown = 0; maxn = BRIEF ? 6 : 10
+  if (CS["A"] / NS >= 5) {
+    list = ""; for (i = 1; i <= NAN && i <= 5; i++) list = list (i > 1 ? "、" : "") ANAMES[i] (AN[ANAMES[i]] > 1 ? " ×" AN[ANAMES[i]] : "")
+    printf " - 编译 · 平均合计 %s · 内存合计最高 %s · %s\n", pc(CS["A"] / NS), mem(AMR), list; shown++
+  }
+  if (NE && CS["E"] / NS >= 5) { printf " - AI 会话 ×%d · 平均合计 %s · 内存合计最高 %s\n", NE, pc(CS["E"] / NS), mem(EMR); shown++ }
+  for (i = 1; i <= NK && shown < maxn; i++) {
+    k = ORD[i]; if (KCLS[k] == "A" || KCLS[k] == "E") continue
+    if (AVG[k] < 5 && KMR[k] < 2097152) continue
+    printf " - %s · 平均 %s（最高 %s）· 内存最高 %s · %s（pid %s）\n", catname(KCLS[k]), pc(AVG[k]), pc(KMC[k]), mem(KMR[k]), KNAME[k], KPID[k]; shown++
+  }
+  printf "%s%s历史只记进程短名和占用。要看完整现场、拿到可以结束的编号，在卡的当下跑 mactidy why%s\n", (BRIEF ? "" : "\n"), CD, CN
+}
+AWK
+)
+
+# log_files 开始 结束：这段时间涉及的日志文件（按天分文件）
+log_files() {
+  local d0 d1 f b
+  d0=$(date -r "$1" +%Y%m%d); d1=$(date -r "$2" +%Y%m%d)
+  for f in "$LOG_DIR"/2*.tsv; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f" .tsv)
+    [ "$b" \< "$d0" ] || [ "$b" \> "$d1" ] || printf '%s\n' "$f"
+  done
+}
+
+# hist 模式 开始 结束 [brief] [小时]：模式 window（回看）/ recent（why 里那一行）/ leaks。没有日志返回 3
+hist() {
+  local mode=$1 t0=$2 t1=$3 brief=$4 hours=$5 f
+  local r=$R y=$Y g=$G b=$B d=$D n=$N
+  [ "$brief" = 1 ] || [ "$mode" = recent ] && { r=; y=; g=; b=; d=; n=; }
+  set --
+  while IFS= read -r f; do [ -n "$f" ] && set -- "$@" "$f"; done <<EOF
+$(log_files "$t0" "$t1")
+EOF
+  [ $# -eq 0 ] && return 3
+  awk -F'\t' -v MODE="$mode" -v W0="$t0" -v W1="$t1" -v NOW="$(now_s)" -v TZOFF="$(tz_off)" -v HOURS="$hours" -v BRIEF="$brief" \
+      -v CR="$r" -v CY="$y" -v CG="$g" -v CB="$b" -v CD="$d" -v CN="$n" "$AWK_LIB
+$AWK_HIST" "$@"
+}
+
+# why --ago 20m | --at 14:05：回看那个时刻前后 5 分钟
+why_history() {
+  local ago=$1 at=$2 brief=$3 now t day rc
+  now=$(now_s)
+  if [ -n "$ago" ]; then
+    case "$ago" in
+      *[!0-9mh]*|''|m|h) echo "用法：mactidy why --ago 20m（或 2h）"; return 1 ;;
+      *h) t=$(( now - ${ago%h} * 3600 )) ;;
+      *m) t=$(( now - ${ago%m} * 60 )) ;;
+      *)  t=$(( now - ago * 60 )) ;;
+    esac
+  else
+    case "$at" in
+      ????-??-??\ ??:??) t=$(date -j -f '%Y-%m-%d %H:%M:%S' "$at:00" +%s 2>/dev/null) ;;
+      ?:??|??:??)
+        day=$(date -r "$now" +%Y-%m-%d)
+        t=$(date -j -f '%Y-%m-%d %H:%M:%S' "$day $at:00" +%s 2>/dev/null)
+        [ -n "$t" ] && [ "$t" -gt "$now" ] && t=$(( t - 86400 )) ;;   # 还没到这个钟点，就是昨天的
+    esac
+    [ -z "$t" ] && { echo "用法：mactidy why --at 14:05（或 \"2027-01-01 14:05\"）"; return 1; }
+  fi
+  hist window $(( t - 300 )) $(( t + 300 )) "$brief"; rc=$?
+  [ $rc -eq 3 ] && echo "没有历史数据：先运行 mactidy monitor on，之后卡了就能回看"
+  return $rc
+}
+
+cmd_leaks() {
+  local h=24 now rc
+  case "$1" in -h) h=$2 ;; '') ;; *) echo "用法：mactidy leaks [-h 小时]"; return 1 ;; esac
+  case "$h" in ''|*[!0-9]*) echo "用法：mactidy leaks [-h 小时]"; return 1 ;; esac
+  [ "$h" -ge 1 ] && [ "$h" -le 168 ] || { echo "小时数在 1–168 之间（日志只留 7 天）"; return 1; }
+  now=$(now_s)
+  hist leaks $(( now - h * 3600 )) "$now" 0 "$h"; rc=$?
+  [ $rc -eq 3 ] && echo "没有历史数据：先运行 mactidy monitor on，采样几个小时后再看"
+  return $rc
+}
+
+# 当前脚本的绝对路径（不解析软链：以后软链改指别处，采样器跟着走）
+script_path() {
+  case "$0" in /*) printf '%s' "$0" ;; *) printf '%s/%s' "$(cd "$(dirname "$0")" && pwd)" "$(basename "$0")" ;; esac
+}
+xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+sampler_plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$SAMPLER_LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$(xml_esc "$(script_path)")</string><string>sample</string></array>
+  <key>StartInterval</key><integer>60</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>Nice</key><integer>10</integer>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardErrorPath</key><string>$(xml_esc "$LOG_DIR/sampler.err")</string>
+</dict>
+</plist>
+EOF
+}
+
+monitor_status() {
+  local uid last ms now age files size today slow
+  uid=$(id -u); now=$(date +%s)
+  if launchctl print "gui/$uid/$SAMPLER_LABEL" >/dev/null 2>&1; then
+    printf '采样器  %s运行中%s（每 60 秒一次，后台优先级）\n' "$G" "$N"
+  else
+    printf '采样器  %s没装%s（安装：mactidy monitor on）\n' "$D" "$N"
+  fi
+  last=$(awk -F'\t' '$1=="#"{print $2; exit}' "$STATE_DIR/sampler/last.tsv" 2>/dev/null)
+  ms=$(cat "$STATE_DIR/sampler/last_ms" 2>/dev/null)
+  if [ -n "$last" ]; then
+    age=$(( now - last ))
+    printf '最近    %s 秒前采样一次，耗时 %s 毫秒\n' "$age" "${ms:-?}"
+    [ "$age" -gt 180 ] && launchctl print "gui/$uid/$SAMPLER_LABEL" >/dev/null 2>&1 && \
+      printf '%s超过 3 分钟没采样了，看看 %s%s\n' "$Y" "$LOG_DIR/sampler.err" "$N"
+  fi
+  files=$(ls "$LOG_DIR"/2*.tsv 2>/dev/null | wc -l | tr -d ' ')
+  size=$(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')
+  today="$LOG_DIR/$(date +%Y%m%d).tsv"
+  slow=$(grep -c '^W' "$today" 2>/dev/null); [ -z "$slow" ] && slow=0
+  printf '日志    %s（%s 天，共 %s，保留 %s 天）；今天超过 1 秒的采样 %s 次\n' "$LOG_DIR" "$files" "${size:-0}" "$KEEP_DAYS" "$slow"
+}
+
+cmd_monitor() {
+  local uid; uid=$(id -u)
+  case "$1" in
+    on)
+      printf '将写入 %s：\n' "$SAMPLER_PLIST"
+      sampler_plist | sed 's/^/  /'
+      printf '然后执行：launchctl bootstrap gui/%s %s\n' "$uid" "$SAMPLER_PLIST"
+      printf '%s每 60 秒采样一次（单次约 0.2–0.5 秒，后台优先级）；只记进程短名，不记命令行；日志在 %s，权限 0600，保留 %s 天。关闭：mactidy monitor off%s\n' "$D" "$LOG_DIR" "$KEEP_DAYS" "$N"
+      [ "$2" = -y ] || confirm "确认安装？" || return 1
+      mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR" || return 1
+      launchctl bootout "gui/$uid/$SAMPLER_LABEL" 2>/dev/null    # 装过就先卸掉旧的
+      sampler_plist > "$SAMPLER_PLIST" && plutil -lint -s "$SAMPLER_PLIST" || return 1
+      launchctl bootstrap "gui/$uid" "$SAMPLER_PLIST" || { printf '%slaunchctl bootstrap 失败%s\n' "$R" "$N"; return 1; }
+      printf '%s已安装%s\n' "$G" "$N"; sleep 2; monitor_status ;;
+    off)
+      launchctl bootout "gui/$uid/$SAMPLER_LABEL" 2>/dev/null
+      rm -f "$SAMPLER_PLIST"
+      printf '已关闭采样器。日志保留在 %s（不要了可以整个删掉）\n' "$LOG_DIR" ;;
+    status|'') monitor_status ;;
+    plist) sampler_plist ;;      # 只打印要写入的 plist（测试用）
+    *) echo "用法：mactidy monitor on [-y] | off | status"; return 1 ;;
+  esac
+}
+
 case "$SUBCMD" in
   startup)   cmd_startup "$@"; exit $? ;;
   apps)      cmd_apps "$@"; exit $? ;;
@@ -1312,6 +1708,9 @@ case "$SUBCMD" in
   uninstall) cmd_uninstall "$@"; exit $? ;;
   why)       cmd_why "$@"; exit $? ;;
   fix)       cmd_fix "$@"; exit $? ;;
+  sample)    cmd_sample; exit $? ;;
+  leaks)     cmd_leaks "$@"; exit $? ;;
+  monitor)   cmd_monitor "$@"; exit $? ;;
 esac
 
 if [ $WATCH -eq 1 ]; then

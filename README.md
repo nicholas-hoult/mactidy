@@ -19,6 +19,9 @@ macOS 的体检与清理脚本：看清是谁在占 CPU、内存、磁盘，再�
 | `mactidy -n 数量` | 应用排行显示条数（默认 10） | 否 |
 | `mactidy why [--brief]` | 现在为什么卡：瓶颈在哪、谁在占、属于哪一类、怎么处理，可以结束的项编上号。`--brief` 不带颜色、20 行以内，方便贴给别人或交给 AI 助手 | 否 |
 | `mactidy fix [编号…] [--kill]` | 执行 `why` 给出的编号。动手前核对 pid、启动时间和程序路径，结束后复查 | 是，只动你选的编号 |
+| `mactidy why --ago 20m` / `--at 14:05` | 回看那个时刻前后 5 分钟为什么卡（要先装采样器） | 否 |
+| `mactidy leaks [-h 小时]` | 从历史里找内存一直涨、CPU 降不下来的进程（默认最近 24 小时） | 否 |
+| `mactidy monitor on\|off\|status` | 装 / 卸 / 查看后台采样器（launchd 用户代理，每 60 秒一次） | `on` / `off` 会，`on` 先预览、确认后才装 |
 | `mactidy startup` | 列出启动项（登录项 / 后台代理 / 系统守护进程） | 否 |
 | `mactidy startup off\|on 标签` | 关闭 / 恢复某个启动项（`launchctl disable`，随时可 `on` 恢复） | 是，先预览、确认后才改 |
 | `mactidy apps [-d 天数]` | 列出应用的上次使用时间，标出超过 N 天（默认 90）没用的 | 否 |
@@ -60,6 +63,25 @@ mactidy fix 1 3    # 只处理你选的编号
 
 `fix` 的步骤：pid、启动时间、程序路径三样都没变才动手（防止 pid 被复用后结束错进程）→ 发 TERM → 等 10 秒复查 → 还在的话问你要不要 KILL（非交互时要加 `--kill`）。App 只用「正常退出」，不强杀。`why` 的编号 10 分钟内有效，过期要重新跑。
 
+## 刚才为什么卡、有没有泄漏
+
+卡的那一下过去了，`why` 就只能看到现在。要回答「刚才」和「是不是在慢慢泄漏」，得有历史：
+
+```bash
+mactidy monitor on       # 装采样器（先显示要写入的 plist，确认后才装）
+mactidy why --ago 20m    # 20 分钟前为什么卡
+mactidy why --at 14:05   # 今天 14:05 前后
+mactidy leaks            # 最近 24 小时内存一直涨、CPU 降不下来的进程
+mactidy monitor status   # 最近一次采样、单次耗时、日志大小
+```
+
+- 采样器是一个 launchd 用户代理（`local.mactidy.sampler`），每 60 秒跑一次 `mactidy sample`，后台优先级、低 IO 优先级
+- 每次记一行机器状态（负载、降频、内存、磁盘），再加 CPU 前 10、内存前 10 和几个系统服务（coreaudiod、WindowServer、Spotlight 等）。**只记进程短名，不记命令行**（命令行里可能有 token）
+- 日志在 `~/Library/Logs/mactidy/`，每天一个文件，权限 0600，只留 7 天，每天约 2–3 MB
+- 单次超过 1 秒会记一条告警并跳过下一次，机器很卡时不再添乱；这条告警本身也说明那时确实很卡
+- 装了采样器以后，`why` 会多一行「最近 30 分钟」的概况
+- `leaks` 的判断：同一个进程（pid + 启动时间）内存每小时涨 200 MB 以上、持续 3 小时以上，或者系统服务超过上限（coreaudiod 1 GB）；CPU 平均 50% 以上、持续 30 分钟以上。编译器本来就是涨一阵、跑满一阵，不算
+
 ## 说明
 
 - 体检、`why` 和各种列表都是只读的；会改动系统的只有 `fix`、`startup off/on` 和 `uninstall`：`fix` 只动你选的编号，另外两个会先列出要做什么，等你确认。
@@ -73,7 +95,7 @@ mactidy fix 1 3    # 只处理你选的编号
 bash tests/run.sh
 ```
 
-不需要编译。`tests/fixtures/` 里是脱敏后的现场文件（两次 `ps` 快照、命令行、工作目录等），每个场景来自一次真实的卡顿：两路编译并发、测试没清理的无头浏览器、coreaudiod 泄漏、开机风暴等。`why --replay` 读这些文件，输出逐字比对；`fix` 用真实的 `sleep` 进程验证核对逻辑。改了判断规则、需要更新期望输出时用 `UPDATE=1 bash tests/run.sh`，再逐条看 diff。
+不需要编译。`tests/fixtures/` 里是脱敏后的现场文件（两次 `ps` 快照、命令行、工作目录等），每个场景来自一次真实的卡顿：两路编译并发、测试没清理的无头浏览器、coreaudiod 泄漏、开机风暴等。`why --replay` 读这些文件，输出逐字比对；`fix` 用真实的 `sleep` 进程验证核对逻辑。`tests/fixtures/history/` 是合成的一天采样日志，用来测回看和 `leaks`；采样器用写好的 `ps` 输出测区间 CPU 的算法。改了判断规则、需要更新期望输出时用 `UPDATE=1 bash tests/run.sh`，再逐条看 diff。
 
 ## 许可
 
