@@ -3,7 +3,7 @@ mactidy why 2027-01-01 21:00:00 · 采样 3 秒 · 开机 27 小时 · CPU 按�
       主要原因：系统服务异常：coreaudiod、fileproviderd（合计 170%）
       CPU 实际只忙 27%：排队多半是在等磁盘或内存换页
 [1] 严重 · 系统服务 · 70%  8.5 GB · coreaudiod（pid 236）
-    系统音频服务异常（已运行 9 天）；结束后系统会自动拉起，声音断一两秒；需要管理员授权。装了第三方虚拟声卡：BDByteCastVirtualSoundCard（com.bytedance.BDByteCastVirtualSoundCard）、BlackHole2ch（audio.existential.BlackHole2ch），是常见诱因，不用的话卸载对应软件
+    系统音频服务异常（已运行 9 天）；结束后系统会自动拉起，声音断一两秒；需要管理员授权。装了第三方虚拟声卡：BDByteCastVirtualSoundCard（com.bytedance.BDByteCastVirtualSoundCard）、BlackHole2ch（audio.existential.BlackHole2ch），是常见诱因，不用的话卸载对应软件（mactidy audio 看详情）
  -  严重 · 内存 · 系统可用只剩 12%
     系统在频繁压缩 / 换页；关掉占内存多的应用最有效
 [2] 注意 · 系统服务 · 100%  292 MB · fileproviderd（pid 410）

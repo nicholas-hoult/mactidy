@@ -223,6 +223,101 @@ s2run "$T/ps1" $NOW1 $NOW1; s2run "$T/ps2" $NOW2 $((NOW2 - 200))
 p2=$(awk -F'\t' '$1=="P" && $3==500 {print $6 "\t" $5}' "$L2"/2*.tsv)
 check "采样器：ps 比开头晚 200 秒才跑时，启动时间和区间 CPU 仍按 ps 那一刻算" "[ \"$p2\" = \"$(printf '50.0\t%s' $((NOW2 - 660)))\" ]" "$p2"
 
+# ---------------- 6. 三期：thermal / audio / index ----------------
+# thermal：此刻的读数用写好的文件；历史用 tests/fixtures/history（负载低时满频，14:00 编译时降到 24%）
+cat > "$T/therm" <<'EOF'
+now 1798808400
+boot 1798761480
+ncpu 8
+speed 29
+sched 100
+load1 17.0
+load5 16.2
+load15 12.0
+model MacBookPro16,2
+brand Intel(R) Core(TM) i7-1068NG7 CPU @ 2.30GHz
+tlevel 147
+hard_max 12
+soft_max 41
+cycles 669
+rawmax 3418
+design 5088
+btemp 3120
+ac Yes
+watts 68
+condition Service Recommended
+EOF
+MACTIDY_THERM_FILE="$T/therm" MACTIDY_LOG_DIR=$H $MT thermal > "$T/o" 2>&1
+check "thermal：算出此刻最高能跑多快，低于标称频率时说清楚" "grep -q '最高只能跑 1.2 GHz，满血 4.1 GHz' '$T/o' && grep -q '比标称频率 2.3 GHz 还低' '$T/o'" "$(cat "$T/o")"
+check "thermal：负载低时满频、满载时才降 = 散热跟不上持续满载，不是硬件故障" "grep -q '负载低时能回到满频（平均 100%），不是一直降频的硬件故障' '$T/o' && grep -q '少开同时跑的任务' '$T/o'" "$(cat "$T/o")"
+check "thermal：供电和电池" "grep -q '充电器 68 W · 电池 31 °C · 循环 669 次 · 容量剩 67% · 系统评估：Service Recommended' '$T/o'" "$(grep 供电 "$T/o")"
+mkdir -p "$T/hot"
+for i in $(seq 0 19); do printf 'M\t%d\t1.00\t1.00\t1.00\t40\t100\t60\t0\t100\t1798761480\t8\t60\n' $((1798800000 + i * 60)); done > "$T/hot/20270101.tsv"
+MACTIDY_THERM_FILE="$T/therm" MACTIDY_LOG_DIR="$T/hot" $MT thermal > "$T/o" 2>&1
+check "thermal：负载低时也降频 = 散热硬件的问题，不再建议「少开任务」" "grep -q '负载低时频率上限也只有 40%' '$T/o' && ! grep -q '少开同时跑的任务' '$T/o'" "$(cat "$T/o")"
+printf 'now 1798808400\nncpu 8\nspeed \nsched \nload5 3.0\nmodel Mac14,2\nbrand Apple M2\n' > "$T/therm2"
+MACTIDY_THERM_FILE="$T/therm2" $MT thermal > "$T/o" 2>&1; rc=$?
+check "thermal：Apple 芯片没有频率上限读数时照常退出" "[ $rc -eq 0 ] && grep -q '没有 CPU 频率上限的读数' '$T/o' && ! grep -q 'awk' '$T/o'" "$(cat "$T/o")"
+
+# audio：假的驱动目录（一个第三方、一个系统自带）；历史里 coreaudiod 从 50 MB 涨到 8.5 GB
+HALT="$T/hal"
+mkplist() { mkdir -p "$HALT/$1.driver/Contents"; printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>\n' "$2" "$3" > "$HALT/$1.driver/Contents/Info.plist"; }
+mkplist Fake2ch com.example.fake2ch 1.2.3; mkplist AppleThing com.apple.audio.thing 1.0
+MACTIDY_HAL_DIR="$HALT" MACTIDY_LOG_DIR=$H MACTIDY_NOW=1798808400 $MT audio > "$T/o" 2>&1
+check "audio：列出第三方声卡驱动（版本、bundle id），不列系统自带的" "grep -q 'Fake2ch  1.2.3 · com.example.fake2ch' '$T/o' && ! grep -q AppleThing '$T/o'" "$(cat "$T/o")"
+check "audio：从历史看出 coreaudiod 内存一直在涨" "grep -q '内存 50 MB → 8.5 GB' '$T/o'" "$(cat "$T/o")"
+# 重启次数按 pid 数：采样器修好之前的日志里，同一个 pid 的启动时间漂过（差几分钟），不能数成重启
+mkdir -p "$T/aud"
+{ for i in 0 1 2 3 4 5; do printf 'M\t%d\t1.00\t1.00\t1.00\t100\t100\t60\t0\t100\t1798761480\t8\t60\n' $((1798800000 + i * 60)); done
+  for i in 0 1 2; do printf 'P\t%d\t236\t1\t%d\t5.0\t40000\tC\tcoreaudiod\n' $((1798800000 + i * 60)) $((1798761500 + i * 100)); done   # 同一个 pid，启动时间漂了
+  for i in 3 4 5; do printf 'P\t%d\t300\t1\t1798800100\t5.0\t40000\tC\tcoreaudiod\n' $((1798800000 + i * 60)); done; } > "$T/aud/20270101.tsv"
+MACTIDY_HAL_DIR="$HALT" MACTIDY_LOG_DIR="$T/aud" MACTIDY_NOW=1798800400 $MT audio > "$T/o" 2>&1
+check "audio：重启次数按 pid 数，同一个 pid 启动时间漂了不算重启" "grep -q '期间重启过 1 次' '$T/o'" "$(cat "$T/o")"
+
+# index：临时目录里造几个项目。假的 mdfind：-onlyin -count 按路径给个数（p7 只有 5 个）；
+# -name 照 Spotlight 的规则找，路径里有 .noindex 的不算（FAKE_ALL=1 时全算，模拟排除没生效）
+IX="$T/idx"; mkdir -p "$IX" "$T/home"
+cat > "$T/mdfind" <<'EOF'
+#!/bin/bash
+if [ "$1" = -onlyin ]; then case "$2" in *p7*) echo 5 ;; *) echo 500 ;; esac; exit 0; fi
+[ "$1" = -name ] && find "$FAKE_ROOT" -name "*$2*" 2>/dev/null | if [ "$FAKE_ALL" = 1 ]; then cat; else grep -v '\.noindex/'; fi
+exit 0
+EOF
+chmod +x "$T/mdfind"
+mk() { mkdir -p "$IX/$1"; for i in 1 2 3; do echo x > "$IX/$1/f$i"; done; }
+gitq() { git -C "$1" -c user.name=t -c user.email=t@example.com "${@:2}" >/dev/null 2>&1; }
+mk p1/node_modules; mk p1/target; printf 'node_modules/\n/target\n' > "$IX/p1/.gitignore"; echo a > "$IX/p1/a.txt"
+gitq "$IX/p1" init; gitq "$IX/p1" add .gitignore a.txt; gitq "$IX/p1" commit -m init   # .gitignore 写法对不上改名后的软链和 .noindex
+mk p2/target                                                  # 有进程在用
+mk p3/target.noindex; ln -s target.noindex "$IX/p3/target"    # 已经改过
+mk p4/build; touch "$IX/p4/CMakeLists.txt"                    # 旁边有构建脚本的 build
+mk p5/build                                                   # 普通的 build 目录
+mk p6/node_modules; gitq "$IX/p6" init; gitq "$IX/p6" add -f node_modules/f1; gitq "$IX/p6" commit -m init   # 里面有被跟踪的文件
+mk p7/target                                                  # 索引里只有零星几个
+ixrun() { HOME="$T/home" FAKE_ROOT="${FAKE_ROOT:-$T}" MACTIDY_INDEX_ROOTS="$IX" MACTIDY_MDFIND="$T/mdfind" MACTIDY_PROBE_WAIT=${MACTIDY_PROBE_WAIT:-10} $MT index "$@"; }
+ixrun > "$T/o" 2>&1
+check "index：列出还被索引的构建目录（含旁边有 CMakeLists 的 build），不列已改过的、普通 build、零星几个文件的" "grep -q 'p1/node_modules  500' '$T/o' && grep -q 'p1/target' '$T/o' && grep -q 'p2/target' '$T/o' && grep -q 'p4/build' '$T/o' && ! grep -Eq 'p3/|p5/|p7/' '$T/o'" "$(cat "$T/o")"
+ixrun fix > "$T/o" 2>&1
+check "index fix：非交互又没加 -y 时不动" "[ ! -L '$IX/p1/node_modules' ] && grep -q '非交互环境' '$T/o'" "$(tail -3 "$T/o")"
+spawn /bin/bash -c "cd '$IX/p2/target' && exec sleep 120"; busy=$SP
+ixrun fix -y > "$T/o" 2>&1
+check "index fix：改名加相对软链，原路径照常能用" "[ -L '$IX/p1/node_modules' ] && [ \"\$(readlink '$IX/p1/node_modules')\" = node_modules.noindex ] && [ -f '$IX/p1/node_modules/f1' ] && [ -L '$IX/p4/build' ]" "$(cat "$T/o")"
+check "index fix：git 不会把软链和 .noindex 目录当成新文件" "[ -z \"\$(git -C '$IX/p1' status --porcelain)\" ]" "$(git -C "$IX/p1" status --porcelain)"
+check "index fix：有进程在用的跳过，并说明是谁" "[ ! -L '$IX/p2/target' ] && grep -q \"p2/target：跳过，pid $busy（sleep）正在用它\" '$T/o'" "$(cat "$T/o")"
+check "index fix：里面有被 git 跟踪的文件的跳过" "[ ! -L '$IX/p6/node_modules' ] && grep -q 'p6/node_modules：跳过，里面有被 git 跟踪的文件' '$T/o'"
+check "index fix：探针没被索引、对照被索引了，才算确认" "[ \$(grep -c '已确认不再索引' '$T/o') -eq 3 ]" "$(cat "$T/o")"
+check "index fix：探针和对照文件都删掉了" "! find '$T' -name 'mactidyprobe*' | grep -q ."
+ixrun > "$T/o" 2>&1
+check "index：改过的不再列出" "! grep -Eq 'p1/|p4/' '$T/o' && grep -q 'p2/target' '$T/o'" "$(cat "$T/o")"
+mk p8/target; FAKE_ALL=1 ixrun fix -y > "$T/o" 2>&1
+check "index fix：排除没生效时如实说" "grep -q 'p8/target：探针还是被索引了' '$T/o'" "$(cat "$T/o")"
+mk p9/target; FAKE_ROOT="$T/nowhere" MACTIDY_PROBE_WAIT=5 ixrun fix -y > "$T/o" 2>&1   # Spotlight 什么都没索引到
+check "index fix：连对照文件都没索引到时说没法确认，不能当成已排除" "grep -q 'p9/target：没法确认' '$T/o' && ! grep -q '已确认' '$T/o'" "$(cat "$T/o")"
+ln -s "$IX" "$T/idxlink"; mk p10/target
+HOME="$T/home" MACTIDY_INDEX_ROOTS="$IX
+$T/idxlink" MACTIDY_MDFIND="$T/mdfind" $MT index > "$T/o" 2>&1
+check "index：同一个目录从两个路径都能找到时只列一次" "[ \$(grep -c 'p10/target' '$T/o') -eq 1 ]" "$(cat "$T/o")"
+
 # ---------------- 5. 体检本身还能跑 ----------------
 $MT -n 3 > "$T/o" 2>&1
 check "体检：能跑完，CPU 段用区间采样" "grep -q '按 1 秒内的 CPU 时间算' '$T/o' && grep -q '== 诊断与建议 ==' '$T/o'" "$(tail -5 "$T/o")"

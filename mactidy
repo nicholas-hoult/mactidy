@@ -8,12 +8,15 @@
 #       mactidy why --ago 20m | --at 14:05  回看那时为什么卡（要先装采样器）
 #       mactidy leaks [-h 小时]    从历史里找内存一直涨、CPU 降不下来的进程（默认最近 24 小时）
 #       mactidy monitor on|off|status  装 / 卸 / 查看每分钟一次的后台采样器（日志留 7 天）
+#       mactidy thermal [--smc]    降频是负载引起的，还是散热硬件的问题（--smc 弹授权框读温度和风扇转速）
+#       mactidy index [fix [-y]]   找出还被 Spotlight 索引的构建目录；fix 改名为 .noindex 再加软链
+#       mactidy audio              系统音频服务（coreaudiod）和第三方声卡驱动
 #       mactidy startup            列出启动项（登录项 / 后台代理 / 系统守护进程）
 #       mactidy startup off|on 标签  关闭 / 恢复某个启动项（launchctl disable，可随时 on 恢复）
 #       mactidy apps [-d 天数]     列出应用的上次使用时间，标出超过 N 天（默认 90）没用的
 #       mactidy jobs               列出后台定时任务：触发规则 / 状态 / 崩溃循环 / 日志新旧
 #       mactidy uninstall 应用名   卸载应用：列出 .app 和 ~/Library 残留，确认后移到废纸篓
-# 体检、why、leaks 只读；fix 只动你选的编号；monitor on、startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
+# 体检、why、leaks、thermal、audio 只读；fix 只动你选的编号；monitor on、index fix、startup off/on、uninstall 会先预览、确认后才改动。兼容系统自带 bash 3.2。
 
 # 统一用 C 区域：中文应用名和 \036 分隔符在 UTF-8 区域下会让 tr/sort 报 Illegal byte sequence
 export LC_ALL=C
@@ -28,8 +31,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -w) WATCH=1; case "$2" in ''|-*) ;; *) INTERVAL="$2"; shift ;; esac ;;
     -n) TOP_N="$2"; shift ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    startup|apps|uninstall|jobs|why|fix|sample|leaks|monitor) SUBCMD="$1"; shift; break ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    startup|apps|uninstall|jobs|why|fix|sample|leaks|monitor|thermal|index|audio) SUBCMD="$1"; shift; break ;;
   esac
   shift
 done
@@ -100,7 +103,7 @@ EOF
     if [ "$speed" -lt 100 ]; then
       printf '%s(过热/供电降频中)%s\n' "$R" "$N"
       if [ "$speed" -lt 60 ]; then
-        add 1 "CPU 被限制在 ${speed}% 频率（过热降频），这是卡顿的头号原因：再多空闲内存也救不回来"
+        add 1 "CPU 被限制在 ${speed}% 频率（过热降频），这是卡顿的头号原因：再多空闲内存也救不回来。mactidy thermal 看是任务太多还是散热硬件的问题"
       else
         add 2 "CPU 有轻度降频（${speed}%）"
       fi
@@ -227,7 +230,7 @@ EOF4
       WindowServer)
         [ $hot -eq 1 ] && add 2 "$what：窗口合成负载高，常见于外接 4K/多显示器、开着很多窗口、透明/动画效果；可在「辅助功能 → 显示」开启降低透明度、减弱动态效果" ;;
       mds|mds_stores|mdworker|mdworker_shared|corespotlightd)
-        add 2 "$what：Spotlight 在建索引，通常几十分钟后结束；可在「Spotlight → 隐私」排除 target/、node_modules 等大目录" ;;
+        add 2 "$what：Spotlight 在建索引，通常几十分钟后结束；mactidy index 列出还在被索引的构建目录（target、node_modules 等），index fix 排除" ;;
       photoanalysisd|photolibraryd|mediaanalysisd)
         add 3 "$what：照片在做人脸/场景分析，插电且空闲时会自动跑完" ;;
       bird|cloudd|fileproviderd)
@@ -720,7 +723,7 @@ machine_meta() {
 }
 
 capture() {
-  local secs=$1 what=$2 d id
+  local secs=$1 what=$2
   printf '@meta\n'
   printf 'time %s\n' "$(date '+%F %T')"
   printf 'uid %s\nself %s\nhome %s\ninterval %s\n' "$(id -u)" "$$" "$HOME" "$secs"
@@ -734,11 +737,19 @@ capture() {
   printf '@args\n'; LC_ALL=$PS_LOCALE ps -axo pid=,args=
   [ "$what" = now ] && return 0
   printf '@launchd\n'; launchctl list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {print $1}'
-  printf '@hal\n'
-  for d in /Library/Audio/Plug-Ins/HAL/*.driver; do
+  printf '@hal\n'; hal_drivers | awk -F'\t' '{printf "%s（%s）\n", $1, $2}'
+}
+
+# 第三方声卡驱动（coreaudiod 启动时加载，跑在系统音频服务里）：名字<TAB>bundle id<TAB>版本<TAB>安装日期<TAB>路径
+HAL_DIR=${MACTIDY_HAL_DIR:-/Library/Audio/Plug-Ins/HAL}   # MACTIDY_HAL_DIR：测试用
+hal_drivers() {
+  local d id ver
+  for d in "$HAL_DIR"/*.driver; do
     [ -e "$d" ] || continue
     id=$(plutil -extract CFBundleIdentifier raw -o - "$d/Contents/Info.plist" 2>/dev/null)
-    case "$id" in com.apple.*|'') ;; *) printf '%s（%s）\n' "$(basename "$d" .driver)" "$id" ;; esac
+    case "$id" in com.apple.*|'') continue ;; esac
+    ver=$(plutil -extract CFBundleShortVersionString raw -o - "$d/Contents/Info.plist" 2>/dev/null)
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(basename "$d" .driver)" "$id" "${ver:--}" "$(stat -f %SB -t %F "$d" 2>/dev/null)" "$d"
   done
 }
 
@@ -1009,7 +1020,7 @@ END {
       CN_[p] = 1
       if (RSS[p] > 1048576 || c > 30) {
         l2 = "系统音频服务异常（已运行 " dur(AGE[p]) "）；结束后系统会自动拉起，声音断一两秒；需要管理员授权"
-        if (HALS != "") l2 = l2 "。装了第三方虚拟声卡：" HALS "，是常见诱因，不用的话卸载对应软件"
+        if (HALS != "") l2 = l2 "。装了第三方虚拟声卡：" HALS "，是常见诱因，不用的话卸载对应软件（mactidy audio 看详情）"
         item((RSS[p] > 4194304 || c > 60) ? 1 : 2, "系统服务", c, (UIDOF[p] == MYUID) ? "term" : "admin", p, l1, l2, ""); hit = 1
       }
     } else if (n == "fileproviderd") {
@@ -1031,7 +1042,7 @@ END {
     if (hit) { SC += c; NSC++; SCN = SCN (SCN == "" ? "" : "、") n }
   }
   if (MDS > 50) {
-    l2 = "构建目录也在被索引的话会一直忙：把目录改名为 xxx.noindex 再软链回原名，或加进「系统设置 → Spotlight → 搜索隐私」"
+    l2 = "构建目录也在被索引的话会一直忙：mactidy index 列出是哪些，index fix 改名为 .noindex 再软链回原名"
     item(2, "系统服务", MDS, "", MDSP, pc(MDS) "  " mem(MDSR) " · Spotlight 索引（mds / mdworker）", l2, "")
     SC += MDS; NSC++; SCN = SCN (SCN == "" ? "" : "、") "Spotlight"
   }
@@ -1086,7 +1097,7 @@ END {
   UPT = M["now"] - M["boot"]
   if (SPEED < 100 || SCHED < 100) {
     l1 = "CPU 频率上限 " SPEED "%" (SCHED < 100 ? "，调度上限 " SCHED "%" : "")
-    l2 = "关进程只能减少需求，算力要靠散热恢复：垫高底座、清理出风口；负载低时也回不到 100% 多半是硬件（风扇积灰、硅脂老化、电池老化）"
+    l2 = "关进程只能减少需求，算力要靠散热恢复：垫高底座、清理出风口；是任务太多还是散热硬件的问题，跑 mactidy thermal 看"
     item((SPEED < 60 || SCHED < 60) ? 1 : 2, "降频", 0, "", 0, l1, l2, "")
   }
   if (M["free_pct"] != "") {
@@ -1521,8 +1532,22 @@ function leaks(   i, k, n, span, den, nm, nc, j, cnt, alive, l, first) {
   }
   if (!nm && !nc) printf "最近 %s 小时没有发现内存一直涨、CPU 降不下来的进程（编译器不算）\n", HOURS
 }
+# mactidy audio 里那一行：coreaudiod 这段时间的内存和 CPU（重启过的话跨几个进程合起来看）。
+# 重启次数按 pid 数：每次重启都换 pid；按 pid + 启动时间数的话，采样器修好之前那段日志里启动时间漂过，会多数
+function audio_hist(   i, k, n, c, r0, r1, t0, t1, mr, mc, nk, seen) {
+  for (i = 1; i <= NK; i++) {
+    k = K[i]; if (KNAME[k] != "coreaudiod") continue
+    if (!(KPID[k] in seen)) { seen[KPID[k]] = 1; nk++ }
+    n += KN[k]; c += KC[k]; if (KMR[k] > mr) mr = KMR[k]; if (KMC[k] > mc) mc = KMC[k]
+    if (!t0 || KT0[k] < t0) { t0 = KT0[k]; r0 = KR0[k] }
+    if (KT1[k] > t1) { t1 = KT1[k]; r1 = KR1[k] }
+  }
+  if (!n) { printf "  最近 %s 小时没有记到 coreaudiod（采样 %d 次）\n", HOURS, NS; return }
+  printf "  最近 %s 小时（采样 %d 次）：内存 %s → %s，最高 %s；CPU 平均 %s，最高 %s%s\n", HOURS, NS, mem(r0), mem(r1), mem(mr), pc(c / n), pc(mc), (nk > 1 ? "；期间重启过 " (nk - 1) " 次" : "")
+}
 END {
   if (MODE == "leaks") { leaks(); exit }
+  if (MODE == "audio") { audio_hist(); exit }
   if (NS == 0) {
     if (MODE == "window") printf "那段时间（%s–%s）没有采样数据：%s\n", hm(W0), hm(W1), nodata()
     if (MODE == "recent" && (PREVM || SW_MS)) printf "最近 30 分钟没有采样数据：%s\n", nodata()
@@ -1733,6 +1758,303 @@ cmd_monitor() {
   esac
 }
 
+# ======================= 三期：散热 / Spotlight 索引 / 声卡（#2） =======================
+
+tilde_s() { case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+
+# ---------- thermal：降频是负载引起的，还是散热硬件的问题 ----------
+# 此刻的读数，一行一个「键 值」。MACTIDY_THERM_FILE：测试用，拿一份写好的代替
+thermal_now() {
+  if [ -n "$MACTIDY_THERM_FILE" ]; then cat "$MACTIDY_THERM_FILE"; return; fi
+  machine_meta
+  printf 'model %s\nbrand %s\n' "$(sysctl -n hw.model 2>/dev/null)" "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+  # Intel 的电源管理（XCPM）：hard_plimit 是此刻允许的最高倍频（×100 MHz），soft_plimit_max 是满血睿频
+  printf 'tlevel %s\nhard_max %s\nsoft_max %s\n' "$(sysctl -n machdep.xcpm.cpu_thermal_level 2>/dev/null)" \
+    "$(sysctl -n machdep.xcpm.hard_plimit_max_100mhz_ratio 2>/dev/null)" "$(sysctl -n machdep.xcpm.soft_plimit_max_100mhz_ratio 2>/dev/null)"
+  pmset -g therm 2>/dev/null | awk '/warning level/ && !/No /{sub(/^[ \t]+/, ""); print "warn " $0}'
+  ioreg -rn AppleSmartBattery 2>/dev/null | awk -F' = ' '
+    /^ *"CycleCount" = /{print "cycles " $2} /^ *"AppleRawMaxCapacity" = /{print "rawmax " $2}
+    /^ *"DesignCapacity" = /{print "design " $2} /^ *"Temperature" = /{print "btemp " $2}
+    /^ *"ExternalConnected" = /{print "ac " $2}
+    /"AdapterDetails" = /{ if (match($0, /"Watts"=[0-9]+/)) print "watts " substr($0, RSTART + 8, RLENGTH - 8) }'
+  system_profiler SPPowerDataType 2>/dev/null | awk -F': ' '/Condition:/{print "condition " $2; exit}'
+}
+
+AWK_THERM=$(cat <<'AWK'
+# 输入：NOWF（thermal_now 的输出）+ 这段时间的采样日志。按「负载是核数的几倍」分三档看频率上限
+BEGIN {
+  while ((getline line < NOWF) > 0) { k = line; sub(/ .*/, "", k); v = line; sub(/^[^ ]+ ?/, "", v); TN[k] = v }
+  close(NOWF)
+}
+$1 == "M" {
+  t = $2 + 0; if (t < W0 || t > W1 || $6 == "") next        # Apple 芯片没有频率上限，不算
+  nc = ($12 + 0 > 0) ? $12 + 0 : 8; r = ($4 + 0) / nc; sp = $6 + 0
+  b = (r < 1) ? 1 : ((r < 3) ? 2 : 3)
+  HN[b]++; HS[b] += sp; if (sp < 60) HL[b]++; NS++
+  next
+}
+function ghz(x) { return sprintf("%.1f GHz", x) }
+function avg(b) { return HN[b] ? int(HS[b] / HN[b] + 0.5) : 0 }
+function low(b) { return HN[b] ? int(HL[b] * 100 / HN[b] + 0.5) : 0 }
+END {
+  printf "%smactidy thermal%s  %s · %s\n\n", CB, CN, TN["model"], TN["brand"]
+  sp = TN["speed"]; nominal = 0; mx = TN["soft_max"] / 10; hard = TN["hard_max"] / 10
+  if (match(TN["brand"], /@ *[0-9.]+ *GHz/)) { s = substr(TN["brand"], RSTART, RLENGTH); gsub(/[^0-9.]/, "", s); nominal = s + 0 }
+  if (sp == "") {
+    print "现在：这台机器没有 CPU 频率上限的读数（Apple 芯片或虚拟机），只能看系统的散热警告："
+    print "      " ((TN["warn"] != "") ? TN["warn"] : "没有记录到散热警告")
+    exit
+  }
+  cur = (hard > 0) ? hard : mx * sp / 100
+  col = (sp + 0 < 60) ? CR : ((sp + 0 < 100) ? CY : CG)
+  printf "现在：%s频率上限 %s%%%s", col, sp, CN
+  if (cur > 0) printf "（最高只能跑 %s%s）", ghz(cur), (mx > 0 ? "，满血 " ghz(mx) : "")
+  printf " · 5 分钟负载 %s，%s 线程\n", TN["load5"], TN["ncpu"]
+  BELOW = (nominal > 0 && cur > 0 && cur < nominal)
+  if (BELOW) printf "      比标称频率 %s 还低：标称频率是散热合格时满载也该守得住的频率，压到它以下说明散热带不走这么多热\n", ghz(nominal)
+  if (TN["tlevel"] != "") printf "%s      系统读数：cpu_thermal_level %s，hard_plimit %s（×100 MHz）%s\n", CD, TN["tlevel"], TN["hard_max"], CN
+
+  if (NS) {
+    printf "\n历史（最近 %s 小时，采样 %d 次，按 5 分钟负载分档）：\n", HOURS, NS
+    split("负载低于核数|负载是核数的 1–3 倍|负载是核数的 3 倍以上", LBL, "|")
+    for (b = 1; b <= 3; b++) if (HN[b]) printf "  %s：%d 次 · 频率上限平均 %d%% · 低于 60%% 的时间占 %d%%\n", LBL[b], HN[b], avg(b), low(b)
+  }
+  # 结论：负载低时也降频 = 硬件；只在满载时降 = 散热跟不上持续满载；没有负载低的时段 = 还判断不了
+  if (!NS) V = "nohist"
+  else if (HN[1] >= 5 && avg(1) < 60) V = "hw"
+  else if ((HN[2] && avg(2) < 80) || (HN[3] && avg(3) < 80) || sp + 0 < 60) V = (HN[1] >= 5) ? "load" : "unsure"
+  else V = "ok"
+  printf "\n结论："
+  if (V == "hw") printf "%s负载低时频率上限也只有 %d%%%s：不是任务太多，是散热硬件（风扇、积灰、硅脂）或温度传感器出了问题\n", CR, avg(1), CN
+  else if (V == "load") printf "负载低时能回到满频（平均 %d%%），不是一直降频的硬件故障；持续满载时散热跟不上%s\n", avg(1), (BELOW ? "，被压到标称频率以下" : "")
+  else if (V == "unsure") printf "负载低的时段太少（%d 次），还分不清是散热硬件还是任务太多：让机器空闲 10 分钟再跑一次\n", HN[1]
+  else if (V == "nohist") printf "没有历史数据，只看得到此刻。mactidy monitor on 装上采样器，过几个小时就能看出降频和负载的关系\n"
+  else printf "%s没有明显降频%s\n", CG, CN
+
+  pw = (TN["ac"] == "Yes") ? "插着电源" : "用电池"
+  if (TN["watts"] != "") pw = pw " · 充电器 " TN["watts"] " W"
+  if (TN["btemp"] != "") pw = pw " · 电池 " int(TN["btemp"] / 100 + 0.5) " °C"
+  if (TN["cycles"] != "") pw = pw " · 循环 " TN["cycles"] " 次"
+  if (TN["design"] + 0 > 0 && TN["rawmax"] != "") pw = pw " · 容量剩 " int(TN["rawmax"] * 100 / TN["design"] + 0.5) "%"
+  if (TN["condition"] != "") pw = pw " · 系统评估：" TN["condition"]
+  printf "供电：%s\n", pw
+
+  if (V == "ok" || V == "nohist") exit
+  printf "\n建议（代价从低到高）：\n"; i = 0
+  if (V != "hw") printf " %d. 少开同时跑的任务：负载降到核数以下，频率上限就会回来（这是最直接的）\n", ++i
+  printf " %d. 垫高机身后部，别放在床上、腿上；充电线换到另一侧的接口试试（有人反映左侧充电更热，Apple 没确认过），5 分钟后再跑一次对比\n", ++i
+  printf " %d. 看风扇：mactidy thermal --smc（弹系统授权框，读 CPU 温度和风扇转速）。满载时风扇转速很低或不转，就是风扇坏了\n", ++i
+  if (V == "hw" || BELOW) printf " %d. 清灰、换硅脂：送修或找人拆；开机时按住 D 进 Apple 诊断，查风扇和温度传感器\n", ++i
+  if (TN["condition"] != "" && TN["condition"] != "Normal") printf " %d. 电池显示「%s」：用电池供电时系统会限制功率，长时间满载最好插着电源\n", ++i, TN["condition"]
+}
+AWK
+)
+
+cmd_thermal() {
+  local smc= hours=24 now out
+  case "$1" in --smc) smc=1 ;; '') ;; *) echo "用法：mactidy thermal [--smc]"; return 1 ;; esac
+  mk_tmp || return 1
+  thermal_now > "$TMPD/therm"
+  now=$(awk '$1=="now"{print $2; exit}' "$TMPD/therm"); [ -z "$now" ] && now=$(now_s)
+  set --
+  while IFS= read -r f; do [ -n "$f" ] && set -- "$@" "$f"; done <<EOF
+$(log_files $(( now - hours * 3600 )) "$now")
+EOF
+  [ $# -eq 0 ] && set -- /dev/null
+  awk -F'\t' -v NOWF="$TMPD/therm" -v W0=$(( now - hours * 3600 )) -v W1="$now" -v HOURS="$hours" \
+      -v CR="$R" -v CY="$Y" -v CG="$G" -v CB="$B" -v CD="$D" -v CN="$N" "$AWK_LIB
+$AWK_THERM" "$@"
+  [ -z "$smc" ] && return 0
+  printf '\n读 CPU 温度和风扇转速（powermetrics 要管理员权限，会弹系统授权框）…\n'
+  out=$(osascript -e 'do shell script "/usr/bin/powermetrics --samplers smc -n 1 -i 1000" with administrator privileges' 2>&1) || {
+    printf '%s没拿到：%s%s\n' "$Y" "$(printf '%s' "$out" | tail -1)" "$N"; return 1; }
+  printf '%s\n' "$out" | grep -Ei 'fan|die temperature|prochot|plimit|thermal level' | sed 's/^/  /'
+  printf '%s满载时 CPU 接近 100 °C、风扇接近满转是正常的「散热已经尽力」；风扇很慢或 0 转而温度很高，是风扇故障%s\n' "$D" "$N"
+}
+
+# ---------- index：找出还被 Spotlight 索引的构建目录，改名为 .noindex 加软链 ----------
+# Spotlight 只认名字以 .noindex 结尾的目录（目录里放 .metadata_never_index 实测无效）。
+# 软链用相对路径，项目整个挪走也不断。
+MDFIND=${MACTIDY_MDFIND:-mdfind}                     # MACTIDY_MDFIND：测试用
+index_roots() {
+  if [ -n "$MACTIDY_INDEX_ROOTS" ]; then printf '%s\n' "$MACTIDY_INDEX_ROOTS"; return; fi
+  printf '%s\n' "$HOME"
+  local v
+  for v in /Volumes/*; do
+    [ -d "$v" ] && [ ! -L "$v" ] || continue          # 「Macintosh HD」是指向 / 的软链
+    mount | grep -F " on $v (" | grep -q 'read-only' && continue   # 只读卷（比如另一套系统的系统卷）改不了名
+    mdutil -s "$v" 2>/dev/null | grep -q 'Indexing enabled' && printf '%s\n' "$v"
+  done
+}
+# 先用通配列出根下的一级目录，再逐个 find：系统自带的 find 从外接数据卷的根开始遍历时，
+# 会把大部分顶层目录报成「不存在」（2027-01-02 实测，bfs 正常），一级一级找就没事
+index_candidates() {
+  local r e d p
+  index_roots | while IFS= read -r r; do
+    for e in "$r"/* "$r"/.[!.]*; do
+      [ -d "$e" ] && [ ! -L "$e" ] || continue
+      case "$(basename "$e")" in
+        *.noindex|Library|System|Volumes|private|usr|bin|sbin|cores|dev|opt|Applications|Backups|.Trash|.Trashes|.Spotlight-V100|.fseventsd|.TemporaryItems|.DocumentRevisions-V100) continue ;;
+      esac
+      find "$e" -maxdepth 3 \( -name '*.noindex' -o -name .git -o -name Library \) -prune -o \
+        -type d \( -name target -o -name 'target-*' -o -name '.target-*' -o -name node_modules -o -name DerivedData -o -name .gradle -o -name build \) -print -prune 2>/dev/null
+    done
+  done | while IFS= read -r d; do
+    if [ "$(basename "$d")" = build ]; then         # build 这个名字太常见，旁边有构建脚本才算
+      p=$(dirname "$d"); [ -e "$p/build.gradle" ] || [ -e "$p/build.gradle.kts" ] || [ -e "$p/CMakeLists.txt" ] || continue
+    fi
+    printf '%s\t%s\n' "$(stat -f '%d:%i' "$d")" "$d"
+  done | awk -F'\t' '!seen[$1]++ { print $2 }'      # 同一个目录经 firmlink 能从两个路径找到，按设备号 + inode 去重
+  d="$HOME/Library/Developer/Xcode/DerivedData"
+  [ -z "$MACTIDY_INDEX_ROOTS" ] && [ -d "$d" ] && [ ! -L "$d" ] && printf '%s\n' "$d"
+}
+INDEX_MIN=${MACTIDY_INDEX_MIN:-100}                  # 索引里不到这么多文件的不列（改了也省不了什么）
+index_count() { $MDFIND -onlyin "$1" -count 'kMDItemContentTypeTree == "public.item"' 2>/dev/null | tr -cd '0-9'; }
+
+# 改名后 git 不能把软链或 .noindex 目录当成新文件（.gitignore 常写成 node_modules/、/target，
+# 前者不匹配软链，后者不匹配 target.noindex）。不匹配的写进 .git/info/exclude（只在本机，不进提交）
+index_git_ignore() {
+  local root=$1 rel=$2 ex p
+  ex=$(git -C "$root" rev-parse --git-path info/exclude 2>/dev/null) || return 1
+  case "$ex" in /*) ;; *) ex="$root/$ex" ;; esac
+  for p in "$rel" "$rel.noindex"; do
+    git -C "$root" check-ignore -q -- "$p" 2>/dev/null && continue
+    mkdir -p "$(dirname "$ex")" && printf '/%s\n' "$p" >> "$ex" || return 1
+    printf '   %s写进 %s：/%s%s\n' "$D" "$(tilde_s "$ex")" "$p" "$N"
+  done
+  for p in "$rel" "$rel.noindex"; do git -C "$root" check-ignore -q -- "$p" 2>/dev/null || return 1; done
+  [ -z "$(git -C "$root" status --porcelain -- "$rel" "$rel.noindex" 2>/dev/null)" ]
+}
+
+# 探针：每个改过的目录里放一个文件，同一个卷上会被索引的地方放对照文件；
+# 对照被索引到了、探针没有，才算确认。mdfind 查不到不等于不索引（可能只是还没轮到）
+probe_cleanup() {   # 删掉探针和对照文件，再删临时目录（正常结束、Ctrl-C 都走这里）
+  [ -n "$TMPD" ] || return 0
+  [ -f "$TMPD/probes" ] && cut -f1 "$TMPD/probes" | while IFS= read -r f; do rm -f "$f"; done
+  [ -f "$TMPD/ctls" ] && while IFS= read -r f; do rm -f "$f"; done < "$TMPD/ctls"
+  rm -rf "$TMPD"
+}
+index_probe() {
+  local list=$1 tok i=0 j=0 d v vols="" found t=0 wait=${MACTIDY_PROBE_WAIT:-90}
+  [ -s "$list" ] || return 0
+  tok=mactidyprobe$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+  : > "$TMPD/probes"; : > "$TMPD/ctls"
+  trap probe_cleanup EXIT; trap 'probe_cleanup; exit 130' INT TERM
+  while IFS= read -r d; do
+    i=$((i + 1)); printf '%s\n' "$tok" > "$d.noindex/$tok-p$i.txt" && printf '%s\t%s\n' "$d.noindex/$tok-p$i.txt" "$d" >> "$TMPD/probes"
+    v=$(df -P "$d.noindex" | awk 'NR==2 { s = $6; for (k = 7; k <= NF; k++) s = s " " $k; print s }')   # 挂载点：第 6 列到行尾（卷名可能带空格）
+    case "$v" in /|/System/Volumes/Data) v=$HOME ;; esac
+    case "$vols" in *"|$v|"*) ;; *) vols="$vols|$v|"; j=$((j + 1)); printf '%s\n' "$tok" > "$v/$tok-c$j.txt" && printf '%s\n' "$v/$tok-c$j.txt" >> "$TMPD/ctls" ;; esac
+  done < "$list"
+  printf '\n放了探针，等 Spotlight 索引（最多 %s 秒）…\n' "$wait"
+  while [ "$t" -lt "$wait" ]; do
+    sleep 5; t=$((t + 5))
+    found=$($MDFIND -name "$tok" 2>/dev/null)
+    [ "$(printf '%s\n' "$found" | grep -c -- "-c[0-9]*\.txt$")" -ge "$j" ] && break
+  done
+  while IFS="$(printf '\t')" read -r f d; do
+    if printf '%s\n' "$found" | grep -q -- "/$(basename "$f")$"; then
+      printf ' - %s：%s探针还是被索引了%s（Spotlight 可能还没认出改名，过几分钟再跑 mactidy index 看）\n' "$(tilde_s "$d")" "$Y" "$N"
+    elif [ "$(printf '%s\n' "$found" | grep -c -- "-c[0-9]*\.txt$")" -lt "$j" ]; then
+      printf ' - %s：没法确认（%s 秒内 Spotlight 连对照文件都没索引到，机器可能太忙）\n' "$(tilde_s "$d")" "$t"
+    else
+      printf ' - %s：%s已确认不再索引%s\n' "$(tilde_s "$d")" "$G" "$N"
+    fi
+  done < "$TMPD/probes"
+}
+
+index_fix() {
+  local list=$1 c d rp pr name root rel busy
+  : > "$TMPD/fixed"
+  # 一次 lsof 全表：谁的工作目录或打开的文件在这些目录下。MACTIDY_LSOF_FILE：测试用
+  if [ -n "$MACTIDY_LSOF_FILE" ]; then cat "$MACTIDY_LSOF_FILE"; else lsof -nP -F pn 2>/dev/null; fi > "$TMPD/lsof"
+  while IFS="$(printf '\t')" read -r c d; do
+    if [ ! -d "$d" ] || [ -L "$d" ]; then printf ' - %s：已经不在了，跳过\n' "$(tilde_s "$d")"; continue; fi
+    if [ -e "$d.noindex" ]; then printf ' - %s：%s已经有 %s.noindex，跳过%s\n' "$(tilde_s "$d")" "$Y" "$(basename "$d")" "$N"; continue; fi
+    rp=$(cd "$d" && pwd -P)
+    busy=$(awk -v p="$rp" '/^p/ {pid = substr($0, 2); next} /^n/ { n = substr($0, 2); if (n == p || index(n, p "/") == 1) { print pid; exit } }' "$TMPD/lsof")
+    if [ -n "$busy" ]; then
+      printf ' - %s：%s跳过%s，pid %s（%s）正在用它，等它结束再跑一次\n' "$(tilde_s "$d")" "$Y" "$N" "$busy" "$(basename "$(ps -o comm= -p "$busy" 2>/dev/null)")"; continue
+    fi
+    name=$(basename "$d"); pr=$(cd "$(dirname "$d")" && pwd -P)
+    root=$(git -C "$pr" rev-parse --show-toplevel 2>/dev/null); rel=
+    if [ -n "$root" ]; then
+      rel=${pr#"$root"}; rel=${rel#/}; rel=${rel:+$rel/}$name
+      if [ -n "$(git -C "$root" ls-files -- "$rel" 2>/dev/null | head -1)" ]; then
+        printf ' - %s：%s跳过%s，里面有被 git 跟踪的文件\n' "$(tilde_s "$d")" "$Y" "$N"; continue
+      fi
+    fi
+    mv "$d" "$d.noindex" || { printf ' - %s：%s改名失败%s\n' "$(tilde_s "$d")" "$R" "$N"; continue; }
+    if ! ln -s "$name.noindex" "$d"; then mv "$d.noindex" "$d"; printf ' - %s：%s建软链失败，已改回%s\n' "$(tilde_s "$d")" "$R" "$N"; continue; fi
+    printf ' - %s → %s.noindex %s已改%s\n' "$(tilde_s "$d")" "$name" "$G" "$N"
+    if [ -n "$root" ] && ! index_git_ignore "$root" "$rel"; then
+      rm -f "$d" && mv "$d.noindex" "$d"
+      printf '   %sgit 会把改名后的目录当成新文件，已改回%s\n' "$R" "$N"; continue
+    fi
+    printf '%s\n' "$d" >> "$TMPD/fixed"
+  done < "$list"
+  index_probe "$TMPD/fixed"
+  # 2027-01-02 实测：改名后这个目录的旧条目马上就从索引里消失了，不用重建索引
+  [ -s "$TMPD/fixed" ] && printf '%s改名后 Spotlight 会清掉这些目录的旧条目；过几分钟再跑 mactidy index，确认它们不再出现%s\n' "$D" "$N"
+  return 0
+}
+
+cmd_index() {
+  local sub=$1 yes=$2 c d n total
+  case "$sub" in ''|fix) ;; *) echo "用法：mactidy index [fix [-y]]"; return 1 ;; esac
+  case "$yes" in ''|-y) ;; *) echo "用法：mactidy index [fix [-y]]"; return 1 ;; esac
+  mk_tmp || return 1
+  printf '%smactidy index%s  还被 Spotlight 索引的构建目录（编译一次变几万个文件，索引它们白费 CPU 和磁盘）\n\n' "$B" "$N"
+  [ -t 2 ] && printf '%s正在找构建目录、逐个问 Spotlight 索引了多少（机器忙的时候要几分钟）…%s\n' "$D" "$N" >&2
+  index_candidates > "$TMPD/cands"
+  while IFS= read -r d; do
+    c=$(index_count "$d"); [ "${c:-0}" -ge "$INDEX_MIN" ] && printf '%s\t%s\n' "$c" "$d"
+  done < "$TMPD/cands" | sort -rn > "$TMPD/idx"
+  n=$(wc -l < "$TMPD/idx" | tr -d ' '); total=$(wc -l < "$TMPD/cands" | tr -d ' ')
+  if [ "$n" -eq 0 ]; then
+    printf '%s没有了%s：找到 %s 个构建目录，都不在索引里，或者索引里不到 %s 个文件\n' "$G" "$N" "$total" "$INDEX_MIN"; return 0
+  fi
+  while IFS="$(printf '\t')" read -r c d; do printf ' - %s  %s 个文件在索引里\n' "$(tilde_s "$d")" "$c"; done < "$TMPD/idx"
+  [ "$total" -gt "$n" ] && printf '%s另有 %s 个构建目录不在索引里，或者索引里不到 %s 个文件，不用改%s\n' "$D" $((total - n)) "$INDEX_MIN" "$N"
+  if [ "$sub" != fix ]; then
+    printf '\n排除：mactidy index fix（逐个查有没有进程在用、git 会不会把它当成新文件；改完放探针确认）\n'
+    printf '%s也可以在「系统设置 → Spotlight → 搜索隐私」里手动添加，不用改名%s\n' "$D" "$N"
+    return 0
+  fi
+  printf '\n对上面 %s 个目录执行：mv 目录 目录.noindex && ln -s 目录.noindex 目录（正在被进程使用的跳过）\n' "$n"
+  [ "$yes" = -y ] || confirm "确认改名？" || return 1
+  index_fix "$TMPD/idx"
+}
+
+# ---------- audio：系统音频服务和第三方声卡驱动 ----------
+cmd_audio() {
+  local pid now n=0 name id ver day path
+  [ -z "$1" ] || { echo "用法：mactidy audio"; return 1; }
+  printf '%smactidy audio%s  系统音频服务（coreaudiod）和第三方声卡驱动\n\n' "$B" "$N"
+  pid=$(pgrep -x coreaudiod 2>/dev/null | head -1)
+  if [ -n "$pid" ]; then
+    LC_ALL=$PS_LOCALE ps -o pid=,%cpu=,rss=,etime= -p "$pid" | awk -v CR="$R" -v CN="$N" "$AWK_LIB"'
+      { e = esec($4); bad = ($3 > 1048576 || $2 > 30)
+        printf "coreaudiod（pid %s）· CPU %s · 内存 %s%s%s · 已运行 %s\n", $1, pc($2), (bad ? CR : ""), mem($3), (bad ? CN : ""), dur(e)
+        if (bad) printf "  %s异常%s：内存超过 1 GB 或 CPU 超过 30%%。mactidy why 会列出它，mactidy fix <编号> 重启（弹系统授权框，声音断一两秒）\n", CR, CN
+        else print "  现在正常（内存 1 GB 以内、CPU 30% 以内）" }'
+  else
+    printf 'coreaudiod 没在跑（系统会按需拉起）\n'
+  fi
+  now=$(now_s)
+  hist audio $(( now - 86400 )) "$now" 0 24 || printf '  %s没有历史：mactidy monitor on 之后能看内存是不是一直在涨%s\n' "$D" "$N"
+  printf '\n第三方声卡驱动（%s，coreaudiod 启动时加载）：\n' "$HAL_DIR"
+  while IFS="$(printf '\t')" read -r name id ver day path; do
+    [ -n "$name" ] || continue
+    n=$((n + 1)); printf ' - %s  %s · %s · 装于 %s\n' "$name" "$ver" "$id" "${day:-?}"
+  done <<EOF
+$(hal_drivers)
+EOF
+  if [ "$n" -eq 0 ]; then printf '  没有（只有系统自带的）\n'; return 0; fi
+  printf '\n%s第三方驱动跑在系统音频服务里，出问题时会拖着 coreaudiod 一起涨内存、占 CPU。\n' "$D"
+  printf '不用的就卸载：优先用它自带的卸载程序；没有的话自己运行 sudo rm -rf "<驱动路径>"，再 sudo killall coreaudiod（声音断一两秒）%s\n' "$N"
+}
+
 case "$SUBCMD" in
   startup)   cmd_startup "$@"; exit $? ;;
   apps)      cmd_apps "$@"; exit $? ;;
@@ -1743,6 +2065,9 @@ case "$SUBCMD" in
   sample)    cmd_sample; exit $? ;;
   leaks)     cmd_leaks "$@"; exit $? ;;
   monitor)   cmd_monitor "$@"; exit $? ;;
+  thermal)   cmd_thermal "$@"; exit $? ;;
+  index)     cmd_index "$@"; exit $? ;;
+  audio)     cmd_audio "$@"; exit $? ;;
 esac
 
 if [ $WATCH -eq 1 ]; then
