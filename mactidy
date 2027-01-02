@@ -827,6 +827,7 @@ function is_build(p,   n, a) {
   if (n == "node" || n == "bun") {
     a = ARGS[p]
     if (a ~ /\/(pnpm|npm|yarn|npx|tsc|esbuild|webpack|rollup|turbo|tauri)(\.c?js)?( |$)/ || a ~ /vite(\.js)? build/) return 1
+    if (a ~ /\/miniprogram-ci([\/ ]|$)/) return 1      # 微信小程序的编译 / 上传（corecompiler 子进程也在这个包里）
   }
   return 0
 }
@@ -1442,7 +1443,9 @@ function action(k,   n) {
   return "还在用就正常退出再打开；要结束的话先跑 mactidy why，按编号处理"
 }
 $1 == "M" {
-  t = $2 + 0; if (t < W0 || t > W1) next
+  t = $2 + 0
+  if (t < W0) { if (t > PREVM) PREVM = t; next }      # 窗口前后最近的采样：窗口里没数据时说清楚空档多长
+  if (t > W1) { if (!NEXTM || t < NEXTM) NEXTM = t; next }
   NS++; MT[NS] = t
   if (!FIRST || t < FIRST) FIRST = t
   if (t > LASTT) LASTT = t
@@ -1453,7 +1456,19 @@ $1 == "M" {
   BOOT = $11 + 0
   next
 }
-$1 == "W" { t = $2 + 0; if (t >= W0 && t <= W1) NW++; next }
+$1 == "W" {
+  t = $2 + 0; if (t >= W0 && t <= W1) NW++
+  s = t - int($4 / 1000)                             # W 记在采样结束时；开始 = 结束 − 耗时
+  if (s <= W1 && t >= W0 && $4 + 0 > SW_MS) { SW_MS = $4 + 0; SW_S = s; SW_E = t }
+  next
+}
+# 窗口里一次采样都没有时的说明：被饿住 / 有空档 / 之后没再跑
+function nodata() {
+  if (SW_MS >= 60000) return sprintf("采样器被饿住了，一次采样从 %s 拖到 %s（%d 秒），机器那时卡到每分钟一次的采样都排不上队", hm(SW_S), hm(SW_E), SW_MS / 1000)
+  if (PREVM && NEXTM) return sprintf("前后两次采样在 %s 和 %s，中间 %s没采上（机器休眠，或者卡到采样器排不上队）", hm(PREVM), hm(NEXTM), dur(NEXTM - PREVM))
+  if (PREVM) return sprintf("最后一次采样在 %s（%s），之后采样器没再跑。mactidy monitor status 看看", hm(PREVM), ago(PREVM))
+  return "采样器那时没在跑。mactidy monitor status 看看"
+}
 $1 == "P" {
   t = $2 + 0; k = key($3 + 0, $5 + 0)
   if (t < W0 || t > W1) next
@@ -1505,7 +1520,11 @@ function leaks(   i, k, n, span, den, nm, nc, j, cnt, alive, l, first) {
 }
 END {
   if (MODE == "leaks") { leaks(); exit }
-  if (NS == 0) { if (MODE == "window") printf "那段时间（%s–%s）没有采样数据：采样器那时没在跑。mactidy monitor status 看看\n", hm(W0), hm(W1); exit 1 }
+  if (NS == 0) {
+    if (MODE == "window") printf "那段时间（%s–%s）没有采样数据：%s\n", hm(W0), hm(W1), nodata()
+    if (MODE == "recent" && (PREVM || SW_MS)) printf "最近 30 分钟没有采样数据：%s\n", nodata()
+    exit 1
+  }
   EFF = PK_N * PK_SP / 100 * PK_SC / 100; if (EFF < 0.1) EFF = 0.1; Q = PK_L5 / EFF
   for (i = 1; i <= NK; i++) { k = K[i]; AVG[k] = KC[k] / NS; ORD[i] = k }   # 没进前 10 的那几次按 0 算
   sort_by(ORD, NK, AVG)
@@ -1634,6 +1653,9 @@ script_path() {
 }
 xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 
+# 用 Standard，不用 Background：后台 QoS 在机器最卡、最需要数据的时候会被饿住
+# （2027-01-02 实测：1 分钟负载约 110 时普通优先级采一次 0.9–3.7 秒，后台 QoS 要 186 秒；负载 600 时一次拖了 852 秒）。
+# 单次约 0.5 秒 CPU、每分钟一次，不到 1 个线程的 1%，不用再降优先级。
 sampler_plist() {
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1645,9 +1667,7 @@ sampler_plist() {
   <array><string>/bin/bash</string><string>$(xml_esc "$(script_path)")</string><string>sample</string></array>
   <key>StartInterval</key><integer>60</integer>
   <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
-  <key>Nice</key><integer>10</integer>
-  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardErrorPath</key><string>$(xml_esc "$LOG_DIR/sampler.err")</string>
 </dict>
 </plist>
@@ -1658,7 +1678,11 @@ monitor_status() {
   local uid last ms now age files size today slow
   uid=$(id -u); now=$(date +%s)
   if launchctl print "gui/$uid/$SAMPLER_LABEL" >/dev/null 2>&1; then
-    printf '采样器  %s运行中%s（每 60 秒一次，后台优先级）\n' "$G" "$N"
+    printf '采样器  %s运行中%s（每 60 秒一次，普通优先级）\n' "$G" "$N"
+    # 装的是旧版配置（比如后台优先级）：对比时去掉脚本路径那一行，从别的路径运行也不误报
+    if [ -f "$SAMPLER_PLIST" ] && ! sampler_plist | grep -v '<string>sample</string>' | cmp -s - <(grep -v '<string>sample</string>' "$SAMPLER_PLIST"); then
+      printf '%s配置是旧版本的：运行 mactidy monitor on 更新%s\n' "$Y" "$N"
+    fi
   else
     printf '采样器  %s没装%s（安装：mactidy monitor on）\n' "$D" "$N"
   fi
@@ -1667,8 +1691,13 @@ monitor_status() {
   if [ -n "$last" ]; then
     age=$(( now - last ))
     printf '最近    %s 秒前采样一次，耗时 %s 毫秒\n' "$age" "${ms:-?}"
-    [ "$age" -gt 180 ] && launchctl print "gui/$uid/$SAMPLER_LABEL" >/dev/null 2>&1 && \
-      printf '%s超过 3 分钟没采样了，看看 %s%s\n' "$Y" "$LOG_DIR/sampler.err" "$N"
+    if [ "$age" -gt 180 ] && launchctl print "gui/$uid/$SAMPLER_LABEL" >/dev/null 2>&1; then
+      if [ "${ms:-0}" -gt 60000 ]; then
+        printf '%s超过 3 分钟没采样了：上一次采样用了 %s 秒，机器卡到采样器都排不上队%s\n' "$Y" "$(( ms / 1000 ))" "$N"
+      else
+        printf '%s超过 3 分钟没采样了，看看 %s%s\n' "$Y" "$LOG_DIR/sampler.err" "$N"
+      fi
+    fi
   fi
   files=$(ls "$LOG_DIR"/2*.tsv 2>/dev/null | wc -l | tr -d ' ')
   size=$(du -sh "$LOG_DIR" 2>/dev/null | awk '{print $1}')
@@ -1684,7 +1713,7 @@ cmd_monitor() {
       printf '将写入 %s：\n' "$SAMPLER_PLIST"
       sampler_plist | sed 's/^/  /'
       printf '然后执行：launchctl bootstrap gui/%s %s\n' "$uid" "$SAMPLER_PLIST"
-      printf '%s每 60 秒采样一次（单次约 0.2–0.5 秒，后台优先级）；只记进程短名，不记命令行；日志在 %s，权限 0600，保留 %s 天。关闭：mactidy monitor off%s\n' "$D" "$LOG_DIR" "$KEEP_DAYS" "$N"
+      printf '%s每 60 秒采样一次（单次约 0.5 秒 CPU，普通优先级）；只记进程短名，不记命令行；日志在 %s，权限 0600，保留 %s 天。关闭：mactidy monitor off%s\n' "$D" "$LOG_DIR" "$KEEP_DAYS" "$N"
       [ "$2" = -y ] || confirm "确认安装？" || return 1
       mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR" || return 1
       launchctl bootout "gui/$uid/$SAMPLER_LABEL" 2>/dev/null    # 装过就先卸掉旧的

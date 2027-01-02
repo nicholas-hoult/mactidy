@@ -45,6 +45,7 @@ check "编译：两路并发时都是严重" "[ \$(grep -c '严重 · 编译' '$
 check "编译：标出项目目录和发起的会话" "grep -q '项目 ~/proj/beta · 已 1 小时 35 分钟，疑似卡住 · 由 claude（pid 3002，会话 aaaaaaaa）' '$T/builds.out'"
 check "编译：有效算力按降频打折（8 × 24% = 1.9 核）" "grep -q '有效算力 1.9 核（8 线程 × 频率上限 24%）' '$T/builds.out'"
 check "编译：编译器子进程不单独列" "lacks builds 4101 && lacks builds 4202"
+check "编译：微信小程序的 miniprogram-ci 算编译，记到发起它的会话（不是「忘了关的 dev server」）" "has minici \"$(printf 'tree\t3101')\" && grep -q '由 claude（pid 3001' '$T/minici.out' && ! grep -q 'dev server' '$T/minici.out'"
 check "无头浏览器：跑了 10 小时的连子进程一起结束" "has headless \"$(printf 'tree\t6500')\""
 check "无头浏览器：刚启动 10 分钟的不能列为可结束" "lacks headless 6600 && lacks headless 6601"
 check "无头浏览器：用户自己的 Chrome 只能正常退出，主进程不能认成无头的" "has headless \"$(printf 'quit\t6000')\" && lacks headless 6001"
@@ -159,6 +160,15 @@ MACTIDY_LOG_DIR="$T/none" $MT why --ago 5m > "$T/o" 2>&1
 check "没有历史时 --ago 也说清楚" "grep -q '先运行 mactidy monitor on' '$T/o'"
 hrun why --at 25:99 > "$T/o" 2>&1
 check "--at 时间写错给用法" "grep -q '用法' '$T/o'"
+# tests/fixtures/history-gap：17:01 起的一次采样被饿住到 17:15（840 秒），17:30–17:58 之间没采上，17:58 之后再没采
+# （2027-01-02 实测：负载 600 时后台优先级的采样器一次拖了 852 秒，回看却说「采样器那时没在跑」）
+grun() { MACTIDY_LOG_DIR=tests/fixtures/history-gap MACTIDY_NOW=1798800000 $MT "$@"; }   # 现在 = 18:40
+grun why --brief --at 17:08 > "$T/o" 2>&1
+check "回看没数据：采样被饿住时说清楚拖了多久" "grep -q '采样器被饿住了，一次采样从 17:01 拖到 17:15（840 秒）' '$T/o'" "$(cat "$T/o")"
+grun why --brief --at 17:45 > "$T/o" 2>&1
+check "回看没数据：前后有采样时说清楚空档多长" "grep -q '前后两次采样在 17:30 和 17:58，中间 28 分钟没采上' '$T/o'" "$(cat "$T/o")"
+grun why --brief --replay tests/fixtures/calm.cap > "$T/o" 2>&1
+check "why：最近 30 分钟没采样时也说一句" "grep -q '最近 30 分钟没有采样数据：最后一次采样在 17:58（42 分钟前）' '$T/o'" "$(cat "$T/o")"
 
 # ---------------- 4. 采样器 ----------------
 # 用写好的 ps 输出和固定的「现在」，结果是确定的（真实 ps 受机器负载影响，忙的进程也可能只分到几个百分点）
@@ -204,7 +214,8 @@ check "采样器：超过 7 天的日志删掉" "[ ! -e '$L/20261220.tsv' ]"
 rm -rf "$L" "$SS"; srun; sleep 2; srun      # 同一秒里跑两次间隔是 0，不记进程
 check "采样器：真实 ps 也能跑通" "[ \$(mcount) -eq 2 ] && grep -q '^P' \"\$(ls '$L'/2*.tsv | tail -1)\""
 $MT monitor plist > "$T/p.plist"
-check "monitor：plist 合法，每 60 秒、后台优先级、跑 sample" "plutil -lint -s '$T/p.plist' && [ \"\$(plutil -extract StartInterval raw '$T/p.plist')\" = 60 ] && [ \"\$(plutil -extract ProcessType raw '$T/p.plist')\" = Background ] && [ \"\$(plutil -extract ProgramArguments.2 raw '$T/p.plist')\" = sample ] && plutil -extract ProgramArguments.1 raw '$T/p.plist' | grep -q '^/'"
+check "monitor：plist 合法，每 60 秒、跑 sample" "plutil -lint -s '$T/p.plist' && [ \"\$(plutil -extract StartInterval raw '$T/p.plist')\" = 60 ] && [ \"\$(plutil -extract ProgramArguments.2 raw '$T/p.plist')\" = sample ] && plutil -extract ProgramArguments.1 raw '$T/p.plist' | grep -q '^/'"
+check "monitor：普通优先级，不用后台 QoS 和低优先级 IO（机器最卡时会被饿住）" "[ \"\$(plutil -extract ProcessType raw '$T/p.plist')\" = Standard ] && ! plutil -extract Nice raw '$T/p.plist' >/dev/null 2>&1 && ! plutil -extract LowPriorityIO raw '$T/p.plist' >/dev/null 2>&1"
 
 # ---------------- 5. 体检本身还能跑 ----------------
 $MT -n 3 > "$T/o" 2>&1
