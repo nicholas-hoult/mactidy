@@ -709,7 +709,7 @@ ps_snap() { if [ -n "$MACTIDY_PS_FILE" ]; then cat "$MACTIDY_PS_FILE"; else LC_A
 #   now ：fix 用，不等待，只要当前快照和命令行（查保护名单、子进程）
 # 机器状态（why 和采样器共用）：machine_meta [full]，full 时多带内存和磁盘
 machine_meta() {
-  printf 'now %s\n' "$(now_s)"
+  printf 'now %s\n' "${MACTIDY_META_NOW:-$(now_s)}"     # MACTIDY_META_NOW：测试用，模拟这里和 ps 之间隔了很久
   printf 'boot %s\nncpu %s\n' "$(sysctl -n kern.boottime | awk -F'[ ,]+' '{print $4}')" "$(sysctl -n hw.ncpu)"
   pmset -g therm 2>/dev/null | awk -F'= *' '/CPU_Speed_Limit/{s=$2+0} /CPU_Scheduler_Limit/{c=$2+0} END{print "speed " s; print "sched " c}'
   sysctl -n vm.loadavg | awk '{print "load1 " $2; print "load5 " $3; print "load15 " $4}'
@@ -1358,7 +1358,9 @@ sec == "last" { if ($1 == "#") { LNOW = $2; LBOOT = $3 } else { LS[$1] = $2; LT[
 sec == "ps"   { parse_ps("ps2"); next }
 END {
   init_lists()
-  now = M["now"] + 0; boot = M["boot"]
+  # 用 ps 那一刻的时间：机器很卡时 machine_meta 和 ps 之间能隔好几分钟，
+  # 拿开头的时间去减「已运行时长」，同一个进程每次算出的启动时间都不一样（2027-01-02 实测漂了 213 秒）
+  now = (M["pstime"] != "") ? M["pstime"] + 0 : M["now"] + 0; boot = M["boot"]
   speed = (M["speed"] == "") ? 100 : M["speed"]; sched = (M["sched"] == "") ? 100 : M["sched"]
   iv = (LNOW != "") ? now - LNOW : 0
   ok = (iv > 0 && iv <= 600 && LBOOT == boot)
@@ -1404,6 +1406,7 @@ sample_once() {
   local sdir=$1
   { printf '@meta\n'; machine_meta full
     printf '@last\n'; cat "$sdir/last.tsv" 2>/dev/null
+    printf '@meta\npstime %s\n' "$(now_s)"
     printf '@ps\n'; ps_snap
   } > "$sdir/cur.cap"
   awk -v LAST="$sdir/last.new" -v LOG="$LOG_DIR/$(date -r "$(now_s)" +%Y%m%d).tsv" "$AWK_LIB

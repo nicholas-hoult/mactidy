@@ -216,6 +216,12 @@ check "采样器：真实 ps 也能跑通" "[ \$(mcount) -eq 2 ] && grep -q '^P'
 $MT monitor plist > "$T/p.plist"
 check "monitor：plist 合法，每 60 秒、跑 sample" "plutil -lint -s '$T/p.plist' && [ \"\$(plutil -extract StartInterval raw '$T/p.plist')\" = 60 ] && [ \"\$(plutil -extract ProgramArguments.2 raw '$T/p.plist')\" = sample ] && plutil -extract ProgramArguments.1 raw '$T/p.plist' | grep -q '^/'"
 check "monitor：普通优先级，不用后台 QoS 和低优先级 IO（机器最卡时会被饿住）" "[ \"\$(plutil -extract ProcessType raw '$T/p.plist')\" = Standard ] && ! plutil -extract Nice raw '$T/p.plist' >/dev/null 2>&1 && ! plutil -extract LowPriorityIO raw '$T/p.plist' >/dev/null 2>&1"
+# 机器很卡时，采样开头取时间和真正跑 ps 之间能隔好几分钟（2027-01-02 实测同一个进程的启动时间漂了 213 秒）
+L2="$T/slogs2"; SS2="$T/sstate2"
+s2run() { MACTIDY_LOG_DIR=$L2 MACTIDY_STATE_DIR=$SS2 MACTIDY_SLOW_MS=100000 MACTIDY_PS_FILE=$1 MACTIDY_NOW=$2 MACTIDY_META_NOW=$3 $MT sample; }
+s2run "$T/ps1" $NOW1 $NOW1; s2run "$T/ps2" $NOW2 $((NOW2 - 200))
+p2=$(awk -F'\t' '$1=="P" && $3==500 {print $6 "\t" $5}' "$L2"/2*.tsv)
+check "采样器：ps 比开头晚 200 秒才跑时，启动时间和区间 CPU 仍按 ps 那一刻算" "[ \"$p2\" = \"$(printf '50.0\t%s' $((NOW2 - 660)))\" ]" "$p2"
 
 # ---------------- 5. 体检本身还能跑 ----------------
 $MT -n 3 > "$T/o" 2>&1
